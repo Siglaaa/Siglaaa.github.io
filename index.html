@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <script>
 window.NUTRI_MODE = 'web';
-window.NUTRI_VERSION = '2026-11-29-1fad13b1';
+window.NUTRI_VERSION = '2026-11-29-5e781ade';
 if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -311,6 +311,14 @@ button { cursor: pointer; }
 .resultat .chiffre { flex: none; font-size: 12.5px; color: var(--encre-3); font-variant-numeric: tabular-nums; }
 .selection { margin-top: 8px; padding: 8px 10px; background: var(--bleu-pale); border-radius: 8px; font-weight: 600; }
 .puces-portions { margin-top: 8px; }
+.puce.choisie { background: var(--bleu); border-color: var(--bleu); color: var(--sur-bleu); }
+.compteur { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.nb-pas { min-width: 44px; min-height: 44px; padding: 0; font-size: 20px; line-height: 1; }
+.nb-champ { width: 5.5em; min-height: 44px; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums; }
+.nb-calcul { flex: 1 1 12em; font-size: 14px; color: var(--encre-2); font-variant-numeric: tabular-nums; }
+.nb-mention { margin-top: 6px; }
+.mes-portions { list-style: none; margin: 4px 0 0; padding: 0; }
+.mes-portions li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--trait); }
 .portions { display: grid; border-top: 1px solid var(--encre); }
 .portion { display: grid; grid-template-columns: 22px 1fr auto 48px; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--trait); }
 .portion input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--bleu); }
@@ -837,17 +845,21 @@ button { cursor: pointer; }
     var groupes = [], parCle = {};
     joursListe(days).forEach(function (d) {
       (d.entries || []).forEach(function (e) {
-        if (!isActive(e) || e.qdec || !(e.grams > 0) || !e.per100) return;
+        // Grammes pesés : rien à revoir. Nombre de portions (même déclaré, poids d'étiquette) : il suit le poids revu.
+        if (!isActive(e) || (e.qdec && !e.portion) || !(e.grams > 0) || !e.per100) return;
         var c = resoudreAliment(e.ref, e.food, perso);
         if (!c || c.type !== 'ref') return;
         var q = norm(e.qtyText || '');
+        // Ligne saisie en nombre de portions : son unité et son poids disent exactement d'où viennent les grammes.
         var po = (c.a.portions || []).filter(function (x) {
-          if (!x.avant || !(x.avant.mots || []).some(function (m) { return q.indexOf(norm(m)) >= 0; })) return false;
+          if (!x.avant) return false;
+          if (e.portion) return e.portion.u === x.u && e.portion.g === x.avant.g;
+          if (!(x.avant.mots || []).some(function (m) { return q.indexOf(norm(m)) >= 0; })) return false;
           var n = e.grams / x.avant.g;
           return Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) >= 1;
         })[0];
         if (!po) return;
-        var g = r1(Math.round(e.grams / po.avant.g) * po.g), cle = c.a.id + '|' + po.u;
+        var g = e.portion ? r1(e.portion.n * po.g) : r1(Math.round(e.grams / po.avant.g) * po.g), cle = c.a.id + '|' + po.u;
         var gr = parCle[cle];
         if (!gr) { gr = parCle[cle] = { cible: c, portion: po, lignes: [], avant: 0, apres: 0 }; groupes.push(gr); }
         var k2 = computeValues(e.per100, g).kcal;
@@ -863,6 +875,7 @@ button { cursor: pointer; }
     n.hist.push({ at: nowIso, champ: 'quantité (g)', de: e.grams, a: r1(grammes) });
     n.hist.push({ at: nowIso, champ: 'poids de la portion', de: portion.u + ' = ' + fmt1(portion.avant.g) + ' g', a: portion.u + ' = ' + fmt1(portion.g) + ' g' });
     n.grams = r1(grammes); n.kcal = v.kcal; n.p = v.p; n.g = v.g; n.l = v.l; n.f = v.f;
+    if (n.portion && n.portion.u === portion.u) { n.portion.g = rnd2(portion.g); if (grammesPortion(n.portion) !== n.grams) n.portion = null; }
     n.updatedAt = nowIso;
     return n;
   }
@@ -903,6 +916,12 @@ button { cursor: pointer; }
   function motsArabes(q) {
     return brut(q).split(/[\s,;:()]+/).filter(function (w) { return /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/.test(w); });
   }
+  // Pluriel : « dattes », « œufs », « morceaux » cherchent aussi « datte », « œuf », « morceau ».
+  function singulier(w) { return w.length > 3 && /[sx]$/.test(w) && !/ss$/.test(w) ? w.slice(0, -1) : w; }
+  function contientMot(a, w) {
+    var w2 = singulier(w);
+    return a._n.indexOf(w) >= 0 || a._s.indexOf(w) >= 0 || (w2 !== w && (a._n.indexOf(w2) >= 0 || a._s.indexOf(w2) >= 0));
+  }
   function listRef(o) {
     o = o || {};
     var words = norm(o.q || '').split(' ').filter(Boolean), ar = motsArabes(o.q), fam = o.famille || '', conso = o.conso || {};
@@ -914,7 +933,7 @@ button { cursor: pointer; }
     var base = fam === 'mes' ? mes : fam === 'recettes' ? REF.list : REF.list.concat(mes);
     return base.filter(function (a) {
       if (fam === 'recettes' ? a.src !== 'RECETTE' : fam && fam !== 'mes' && (a.groupes || []).indexOf(fam) < 0) return false;
-      return words.every(function (w) { return a._n.indexOf(w) >= 0 || a._s.indexOf(w) >= 0; })
+      return words.every(function (w) { return contientMot(a, w); })
         && ar.every(function (w) { return (a._b || '').indexOf(w) >= 0; });
     }).sort(function (a, b) {
       if (o.tri === 'conso') return nb(b) - nb(a) || parNom(a, b);
@@ -930,7 +949,14 @@ button { cursor: pointer; }
     for (var i = 0; i < reste; i++) out[parts[i][0]]++;
     return out;
   }
+  function scoreMot(a, w) {
+    if (a._n.indexOf(w) === 0) return 6;
+    if ((' ' + a._n).indexOf(' ' + w) >= 0) return 4;
+    if (a._n.indexOf(w) >= 0) return 3;
+    return a._s.indexOf(w) >= 0 ? 2 : 0;
+  }
   // Recherche dans la table et dans Mes aliments (perso, facultatif) ; à score égal, Mes aliments d'abord.
+  // Un mot au pluriel compte aussi au singulier : « dattes » met la datte avant le kaak à la pâte de dattes.
   function searchRef(q, limit, perso) {
     var words = norm(q).split(' ').filter(Boolean), ar = motsArabes(q);
     if (!words.length && !ar.length) return [];
@@ -938,12 +964,10 @@ button { cursor: pointer; }
     persoActifs(perso).map(persoCommeRef).concat(REF.list).forEach(function (a) {
       var score = 0;
       for (var i = 0; i < words.length; i++) {
-        var w = words[i];
-        if (a._n.indexOf(w) === 0) score += 6;
-        else if ((' ' + a._n).indexOf(' ' + w) >= 0) score += 4;
-        else if (a._n.indexOf(w) >= 0) score += 3;
-        else if (a._s.indexOf(w) >= 0) score += 2;
-        else return;
+        var w = words[i], w2 = singulier(w), s = scoreMot(a, w);
+        if (w2 !== w) s = Math.max(s, scoreMot(a, w2));
+        if (!s) return;
+        score += s;
       }
       for (var j = 0; j < ar.length; j++) { if ((a._b || '').indexOf(ar[j]) >= 0) score += 6; else return; }
       scored.push([score + (a.perso ? 0.5 : 0) - a._n.length / 500, a]);
@@ -976,6 +1000,74 @@ button { cursor: pointer; }
       f: per100.f == null ? null : r1(per100.f * k)
     };
   }
+  // ------------------------------------------- quantité en nombre de portions
+  // Une ligne peut garder le nombre et l'unité choisis : { n: 3, u: '1 pièce', g: 12.5, poids }. Le poids de l'unité vient
+  // de l'étiquette (produit de marque), d'une de vos portions (pesée ou mesurée par vous), ou c'est un poids moyen
+  // (Ciqual, recette) : la quantité reste alors estimée. Les grammes de la ligne valent nombre × poids, au dixième.
+  var POIDS_PORTION = { etiquette: "poids de l'étiquette", perso: 'votre portion', moyen: 'poids moyen' };
+  var RE_POIDS_SEUL = /^\s*\d+(?:[.,]\d+)?\s*(?:mg|g|kg|ml|cl|dl|l)(?![a-zà-ÿ])/i;
+  function portionComptable(p) { return !!p && typeof p.u === 'string' && !RE_POIDS_SEUL.test(p.u) && numOk(p.g, 0.1, 5000); }
+  function sanitizePortion(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var n = toNum(raw.n), g = toNum(raw.g), u = clip(str(raw.u), 60);
+    if (!u || !numOk(n, 0.1, 100) || !numOk(g, 0.1, 5000)) return null;
+    n = rnd2(n); g = rnd2(g);
+    if (!numOk(r1(n * g), 0.1, 5000)) return null;
+    return { n: n, u: u, g: g, poids: POIDS_PORTION[raw.poids] ? raw.poids : 'moyen' };
+  }
+  function grammesPortion(p) { return r1(p.n * p.g); }
+  function texteNombre(n) { return String(rnd2(n)).replace('.', ','); }
+  function texteQuantite(p) { return p.n === 1 ? p.u : texteNombre(p.n) + ' × ' + p.u; }
+  function memePortion(a, b) { return !a ? !b : !!b && a.n === b.n && a.u === b.u && a.g === b.g && a.poids === b.poids; }
+  function quantiteDeclaree(p) { return p.poids !== 'moyen'; }
+  // Portion gardée sur une ligne seulement si elle redonne exactement ses grammes.
+  function portionDeLigne(raw, grams) {
+    var p = sanitizePortion(raw);
+    return p && grammesPortion(p) === r1(grams) ? p : null;
+  }
+  // Vos portions : unités à vous pour un aliment de la table ou de Mes aliments (« 1 café du matin » = 350 g),
+  // pesées ou mesurées une fois. Une portion retirée reste dans les données (statut « retire »), comme un favori.
+  function sanitizePortionPerso(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var id = typeof raw.id === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(raw.id) ? raw.id : null;
+    var ref = typeof raw.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(raw.ref) ? raw.ref : null;
+    var u = clip(str(raw.u).replace(/\s+/g, ' '), 60), g = toNum(raw.g);
+    if (!id || !ref || !u || !norm(u) || RE_POIDS_SEUL.test(u) || !numOk(g, 0.1, 5000)) return null;
+    return { id: id, ref: ref, u: u, g: r1(g), createdAt: str(raw.createdAt) || new Date(0).toISOString(), updatedAt: str(raw.updatedAt) || null, status: raw.status === 'retire' ? 'retire' : 'active' };
+  }
+  function makePortionPerso(x, nowIso) { return sanitizePortionPerso({ id: x.id || newId('p'), ref: x.ref, u: x.u, g: x.g, createdAt: nowIso, updatedAt: null, status: 'active' }); }
+  function portionsPersoDe(list, ref) { return (list || []).filter(function (p) { return p && p.status !== 'retire' && p.ref === ref; }); }
+  // Unités proposées pour un aliment (de la table, ou de Mes aliments présenté comme une ligne de la table) :
+  // vos portions d'abord, puis celles de la table, sauf un simple poids (« 100 g de grains »).
+  function unitesAliment(a, mesPortions) {
+    if (!a) return [];
+    var out = portionsPersoDe(mesPortions, a.id).map(function (p) { return { u: p.u, g: p.g, poids: 'perso', id: p.id }; });
+    var etiq = a.src === 'ETIQUETTE';
+    (a.portions || []).forEach(function (p) { if (portionComptable(p)) out.push({ u: p.u, g: p.g, poids: etiq ? 'etiquette' : 'moyen' }); });
+    return out;
+  }
+  // Nom d'une nouvelle portion : pas un simple poids, et différent des unités déjà proposées pour cet aliment.
+  function nomPortionLibre(a, mesPortions, u) {
+    var k = norm(u);
+    if (!k || RE_POIDS_SEUL.test(u)) return false;
+    return !unitesAliment(a, mesPortions).some(function (x) { return norm(x.u) === k; });
+  }
+  // Unité désignée par les mots saisis (« 3 tranches de pain » → « 1 tranche », « 3 dattes » → « 1 datte dénoyautée ») :
+  // celle qui partage le plus de mots, puis la plus courte, puis celle d'une seule pièce (« 1 boîte » plutôt que
+  // « ½ boîte », « 1 olive » plutôt que « 10 olives ») ; à défaut l'unique unité de l'aliment ; en cas d'égalité, aucune :
+  // l'unité reste à choisir.
+  function uniteDesignee(unites, texte) {
+    if (!unites || !unites.length) return null;
+    var mots = function (s) { return cleAliment(s).split(' ').filter(function (w) { return w && !/^\d/.test(w); }); };
+    var m = mots(texte || '');
+    var notes = unites.map(function (x) {
+      var cu = mots(x.u), k = m.filter(function (w) { return cu.indexOf(w) >= 0; }).length;
+      return { x: x, k: k, r: cu.length ? k / cu.length : 0, un: /^1\s/.test(x.u) ? 1 : 0 };
+    }).filter(function (o) { return o.k > 0; }).sort(function (a, b) { return b.k - a.k || b.r - a.r || b.un - a.un; });
+    if (!notes.length) return unites.length === 1 ? unites[0] : null;
+    var a = notes[0], b = notes[1];
+    return b && b.k === a.k && b.r === a.r && b.un === a.un ? null : a.x;
+  }
   var idSeq = 0;
   function newId(prefix) {
     idSeq = (idSeq + 1) % 1296;
@@ -986,20 +1078,28 @@ button { cursor: pointer; }
     var v = computeValues(x.per100, x.grams);
     return {
       id: x.id || newId('e'), meal: x.meal, time: x.time || null, tdec: !!x.tdec,
-      food: clip(x.food, 80), qtyText: clip(x.qtyText || '', 60), grams: r1(x.grams), qdec: !!x.qdec,
+      food: clip(x.food, 80), qtyText: clip(x.qtyText || '', 60), grams: r1(x.grams), qdec: !!x.qdec, portion: portionDeLigne(x.portion, x.grams),
       ref: x.ref || null, src: x.src, per100: x.per100,
       kcal: v.kcal, p: v.p, g: v.g, l: v.l, f: v.f,
       unc: UNC.indexOf(x.unc) >= 0 ? x.unc : 'moyenne', note: clip(x.note || '', 300),
       groups: x.groups || [], orig: x.orig ? clip(x.orig, 120) : null, createdAt: nowIso, updatedAt: null, status: 'active', hist: []
     };
   }
+  // ch : { grams, portion, meal, time }. Une portion donnée fixe les grammes (nombre × poids) ; portion: null, ou des
+  // grammes seuls, reviennent à une quantité en grammes, déclarée. L'ancienne quantité reste dans l'historique.
   function correctEntry(e, ch, nowIso) {
     var n = clone(e), changed = false;
     if (!n.hist) n.hist = [];
-    if (ch.grams != null && r1(ch.grams) !== e.grams) {
-      n.hist.push({ at: nowIso, champ: 'quantité (g)', de: e.grams, a: r1(ch.grams) });
-      if (e.qtyText) n.hist.push({ at: nowIso, champ: "quantité d'origine", de: e.qtyText, a: '' });
-      n.grams = r1(ch.grams); n.qdec = true; n.qtyText = '';
+    var np = ch.portion === undefined ? undefined : ch.portion ? sanitizePortion(ch.portion) : null;
+    var ancienne = e.portion || null;
+    var g = np ? grammesPortion(np) : ch.grams != null ? r1(ch.grams) : e.grams;
+    var chP = np !== undefined && !memePortion(ancienne, np), chG = (np || ch.grams != null) && g !== e.grams;
+    if (chP || chG) {
+      var qt = np ? texteQuantite(np) : '';
+      if (g !== e.grams) n.hist.push({ at: nowIso, champ: 'quantité (g)', de: e.grams, a: g });
+      if (ancienne && np) n.hist.push({ at: nowIso, champ: 'nombre', de: texteQuantite(ancienne), a: qt });
+      else if ((e.qtyText || '') !== qt) n.hist.push({ at: nowIso, champ: "quantité d'origine", de: e.qtyText || '', a: qt });
+      n.grams = g; n.portion = np || null; n.qtyText = qt; n.qdec = np ? quantiteDeclaree(np) : true;
       var v = computeValues(n.per100, n.grams);
       n.kcal = v.kcal; n.p = v.p; n.g = v.g; n.l = v.l; n.f = v.f;
       changed = true;
@@ -1350,7 +1450,7 @@ button { cursor: pointer; }
   // et nature de la quantité (déclarée ou estimée). Il ne garde ni date ni heure.
   function itemFromEntry(e) {
     return {
-      food: e.food, qtyText: e.qtyText || '', grams: e.grams, qdec: !!e.qdec, ref: e.ref || null, src: e.src,
+      food: e.food, qtyText: e.qtyText || '', grams: e.grams, qdec: !!e.qdec, portion: e.portion ? clone(e.portion) : null, ref: e.ref || null, src: e.src,
       per100: clone(e.per100), unc: e.unc, note: e.note || '', groups: (e.groups || []).slice()
     };
   }
@@ -1378,7 +1478,7 @@ button { cursor: pointer; }
       if (ch.inclus === false) return;
       var g = ch.grams == null ? it.grams : r1(ch.grams), same = g === it.grams;
       var n = clone(it);
-      if (!same) { n.grams = g; n.qdec = true; n.qtyText = ''; }
+      if (!same) { n.grams = g; n.qdec = true; n.qtyText = ''; n.portion = null; }
       out.push(n);
     });
     return out;
@@ -1388,7 +1488,7 @@ button { cursor: pointer; }
     return (items || []).map(function (it) {
       return {
         meal: o.meal, time: isTime(o.time) ? o.time : null, tdec: isTime(o.time) && !!o.tdec,
-        food: it.food, qtyText: it.qtyText || '', grams: it.grams, qdec: !!it.qdec, ref: it.ref || null, src: it.src,
+        food: it.food, qtyText: it.qtyText || '', grams: it.grams, qdec: !!it.qdec, portion: it.portion ? clone(it.portion) : null, ref: it.ref || null, src: it.src,
         per100: clone(it.per100), unc: it.unc, note: it.note || '', groups: (it.groups || []).slice(), orig: o.orig || null
       };
     });
@@ -1450,7 +1550,7 @@ button { cursor: pointer; }
       "1. N'ajoute jamais un aliment, une sauce, de l'huile ou du sucre que la personne n'a pas mentionnés. Si un ajout te semble probable (sucre dans le café, huile de cuisson), signale-le dans \"remarques\" sans l'enregistrer.",
       "2. Quantités.",
       "   a. Donnée en g, kg, ml, cl ou l : \"declaree\": true. Convertis en grammes (1 ml = 1 g, sauf huile : 0,92 g par ml).",
-      "   b. Donnée en pièces ou en mesures ménagères (deux œufs, un morceau de pain, un bol, une assiette, un verre, un café) : estime les grammes avec la portion de la TABLE si elle existe, sinon avec une portion usuelle réaliste. \"declaree\": false, et explique l'estimation dans \"hypothese\".",
+      "   b. Donnée en pièces ou en mesures ménagères (deux œufs, un morceau de pain, un bol, une assiette, un verre, un café) : estime les grammes avec la portion de MES PORTIONS ou de la TABLE si elle existe, sinon avec une portion usuelle réaliste. \"declaree\": false, et explique l'estimation dans \"hypothese\". Quand tu prends une portion de MES PORTIONS ou de la TABLE, indique-la dans \"portion\" : {\"nombre\": 2, \"unite\": \"1 œuf\"}, avec le libellé exact de la portion, et des grammes égaux au nombre multiplié par son poids. Sinon \"portion\": null.",
       "   c. Aucune indication de quantité (« du couscous », « j'ai mangé du poulet ») : n'enregistre PAS cet aliment et pose une question courte dans \"precisions\".",
       "   d. Graines en coque (graines de tournesol noir, glibettes) : le poids donné est le poids total, coque comprise. Utilise la ligne « avec coque (poids total) » de la TABLE avec ce poids total, sauf si la personne précise « décortiquées » ou « sans coque ».",
       "3. Valeurs nutritionnelles.",
@@ -1473,10 +1573,10 @@ button { cursor: pointer; }
       "",
       "FORMAT DE LA RÉPONSE (toutes les clés sont obligatoires)",
       '{"intention":"ajouter|corriger|activite|bilan_jour|bilan_semaine|historique|question|autre","date":"AAAA-MM-JJ","repas":"petit-dejeuner|dejeuner|gouter|diner|collation","repas_deduit":false,"heure":null,',
-      '"aliments":[{"nom":"Œuf dur","ref":"oeuf_dur","quantite":"2 œufs","grammes":100,"declaree":false,"hypothese":"1 œuf = 50 g sans coquille","pour100":null,"groupes":[],"incertitude":"faible"}],',
+      '"aliments":[{"nom":"Œuf dur","ref":"oeuf_dur","quantite":"2 œufs","grammes":100,"declaree":false,"portion":{"nombre":2,"unite":"1 œuf"},"hypothese":"1 œuf = 50 g sans coquille","pour100":null,"groupes":[],"incertitude":"faible"}],',
       '"pas":null,"activites":[],"poids":null,"mesures":null,',
       '"precisions":[],"corrections":[{"id":"identifiant","grammes":50}],"annulations":[],"remarques":[],"message":"Petit-déjeuner enregistré."}',
-      "Un aliment, \"pas\", une activité, \"poids\" ou \"mesures\" peuvent porter leur propre clé \"date\" ; un aliment peut aussi porter \"repas\" et \"heure\" si le message couvre plusieurs repas. \"corrections\" accepte aussi \"repas\" et \"heure\". Laisse les listes vides quand elles ne servent pas.",
+      "Un aliment, \"pas\", une activité, \"poids\" ou \"mesures\" peuvent porter leur propre clé \"date\" ; un aliment peut aussi porter \"repas\" et \"heure\" si le message couvre plusieurs repas. \"corrections\" accepte aussi \"repas\", \"heure\" et \"portion\" (même forme que pour un aliment : nouveau nombre d'une portion de MES PORTIONS ou de la TABLE). Laisse les listes vides quand elles ne servent pas.",
       "",
       "TABLE DE RÉFÉRENCE (identifiant | aliment (autres noms) | portions usuelles)",
       refLines()
@@ -1543,7 +1643,7 @@ button { cursor: pointer; }
       var d = addDays(today, -i), doc = getDay(days, d);
       sortEntries((doc && doc.entries) || []).forEach(function (e) {
         if (!isActive(e)) return;
-        lines.push([e.id, d, e.meal, e.time || '-', e.food, String(e.grams).replace('.', ',') + ' g'].join(' | '));
+        lines.push([e.id, d, e.meal, e.time || '-', e.food, String(e.grams).replace('.', ',') + ' g' + (e.qtyText ? ' (' + e.qtyText + ')' : '')].join(' | '));
       });
     }
     return lines;
@@ -1554,13 +1654,19 @@ button { cursor: pointer; }
     return persoActifs(perso).slice().sort(function (a, b) { return stamp(b) < stamp(a) ? -1 : stamp(b) > stamp(a) ? 1 : 0; })
       .slice(0, MES_MAX).map(function (m) { return m.id + ' | ' + m.nom; });
   }
+  function mesPortionsLines(list) {
+    return (list || []).filter(function (p) { return p && p.status !== 'retire'; }).slice(-100)
+      .map(function (p) { return p.ref + ' | ' + p.u + ' = ' + String(p.g).replace('.', ',') + ' g'; });
+  }
   function buildContext(o) {
-    var lines = journalLines(o.days, o.now.date, 3), doc = getDay(o.days, o.now.date), mes = mesAlimentsLines(o.perso);
+    var lines = journalLines(o.days, o.now.date, 3), doc = getDay(o.days, o.now.date), mes = mesAlimentsLines(o.perso), por = mesPortionsLines(o.mesPortions);
     return [
       'DATE ET HEURE ACTUELLES (Tunisie) : ' + frDate(o.now.date, 'long') + ' (' + o.now.date + '), ' + o.now.time,
       "PAS DÉJÀ SAISIS AUJOURD'HUI : " + (doc && doc.steps != null ? doc.steps : 'aucun'),
       'MES ALIMENTS (identifiant | aliment) : aliments hors table déjà saisis par la personne, avec des valeurs fixées',
       mes.length ? mes.join('\n') : '(aucun)',
+      "MES PORTIONS (identifiant de l'aliment | portion = poids) : portions de la personne, pesées ou mesurées par elle",
+      por.length ? por.join('\n') : '(aucune)',
       'JOURNAL DES TROIS DERNIERS JOURS (identifiant | date | repas | heure | aliment | quantité)',
       lines.length ? lines.join('\n') : '(aucune ligne)',
       '',
@@ -1568,7 +1674,13 @@ button { cursor: pointer; }
       o.text
     ].join('\n');
   }
-  // ctx : { today, time, entries (journal récent par identifiant), perso (Mes aliments), nowIso }.
+  // Portion renvoyée par Claude, { nombre, unite } : retenue si l'unité est une de celles de l'aliment (même libellé).
+  function portionNommee(raw, unites) {
+    if (!raw || typeof raw !== 'object') return null;
+    var lib = norm(str(raw.unite)), x = lib ? (unites || []).filter(function (p) { return norm(p.u) === lib; })[0] : null;
+    return x ? sanitizePortion({ n: toNum(raw.nombre), u: x.u, g: x.g, poids: x.poids }) : null;
+  }
+  // ctx : { today, time, entries (journal récent par identifiant), perso (Mes aliments), mesPortions, nowIso }.
   // Un aliment connu (table ou Mes aliments, par identifiant ou par le même nom) prend les valeurs connues, pas celles
   // proposées par Claude. Un aliment inconnu prend l'estimation de Claude et entre dans Mes aliments (out.nouveaux).
   function interpret(resp, ctx) {
@@ -1619,11 +1731,20 @@ button { cursor: pointer; }
           out.nouveaux.push(m); indexer(idx, m); refId = m.id;
         }
       }
+      // Portion nommée par Claude (« 3 × 1 datte dénoyautée ») : reconnue parmi les unités de l'aliment, elle fixe les
+      // grammes (nombre × poids) et dit si la quantité est déclarée (étiquette, vos portions) ou estimée (poids moyen).
+      var portion = connu ? portionNommee(a.portion, unitesAliment(connu.type === 'ref' ? connu.a : persoCommeRef(connu.a), ctx.mesPortions)) : null;
+      var qdec = a.declaree === true;
+      if (portion) {
+        var gp = grammesPortion(portion);
+        if (Math.abs(gp - grams) >= 0.05) ajout("Poids calculé par l'application : " + texteQuantite(portion) + ' = ' + fmt1(gp) + ' g (au lieu de ' + fmt1(grams) + ' g).');
+        grams = gp; qdec = quantiteDeclaree(portion);
+      }
       out.adds.push({
         date: date, mealInferred: !MEAL_LABEL[a.repas] && inferred,
         data: {
           meal: meal, time: time || (date === ctx.today ? ctx.time : null), tdec: !!time,
-          food: nom, qtyText: clip(str(a.quantite), 60), grams: grams, qdec: a.declaree === true,
+          food: nom, qtyText: clip(str(a.quantite), 60) || (portion ? texteQuantite(portion) : ''), grams: grams, qdec: qdec, portion: portion,
           ref: refId, src: src, per100: per100, unc: unc, note: note, groups: groups
         }
       });
@@ -1663,8 +1784,14 @@ button { cursor: pointer; }
       if (!c || typeof c !== 'object' || typeof c.id !== 'string') return;
       var hit = known[c.id];
       if (!hit || !isActive(hit.entry)) { out.rejected.push({ nom: 'correction', reason: 'ligne introuvable dans le journal récent' }); return; }
-      var ch = {};
+      var ch = {}, ce = hit.entry;
       if (c.grammes != null) { var g = toNum(c.grammes); if (numOk(g, 0.1, 5000)) ch.grams = g; }
+      if (c.portion && typeof c.portion === 'object') {
+        var cr = resoudreAliment(ce.ref, ce.food, idx), cu = cr ? unitesAliment(cr.type === 'ref' ? cr.a : persoCommeRef(cr.a), ctx.mesPortions) : [];
+        if (ce.portion && !cu.some(function (x) { return x.u === ce.portion.u; })) cu.push({ u: ce.portion.u, g: ce.portion.g, poids: ce.portion.poids });
+        var cp = portionNommee(c.portion, cu);
+        if (cp) { ch.portion = cp; delete ch.grams; }
+      }
       if (MEAL_LABEL[c.repas]) ch.meal = c.repas;
       if (isTime(c.heure)) ch.time = c.heure;
       if (Object.keys(ch).length) out.corrections.push({ id: c.id, date: hit.date, entry: hit.entry, changes: ch });
@@ -1677,14 +1804,29 @@ button { cursor: pointer; }
     return out;
   }
   // Demandes reconnues sans appel à Claude : affichages, et « 8 500 pas ».
-  // Version web : « couscous 300 g », « 200 g de couscous », « un œuf dur » -> { recherche, grammes } pour ouvrir
-  // la recherche dans la table. Aucune quantité n'est supposée : sans grammes écrits, grammes vaut null.
+  // Version web : « couscous 300 g », « 200 g de couscous », « 3 dattes », « 2 tranches de pain » ->
+  // { recherche, grammes, nombre, unite } pour ouvrir la recherche dans la table. Aucune quantité n'est supposée :
+  // grammes et nombre ne valent que ce qui est écrit (« un œuf dur » : un œuf), sinon null ; unite garde les mots
+  // de la mesure (« tranches », « cuillère à soupe ») pour retrouver la portion de l'aliment choisi.
+  var NOMBRES_MOTS = { un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10, onze: 11, douze: 12, quinze: 15, vingt: 20 };
+  var RE_NOMBRE = /^(\d+(?:[.,]\d+)?|½|1\/2|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|quinze|vingt)(?:\s+et\s+(demie?))?\s+(.+)$/i;
+  var RE_MESURE = new RegExp('^((?:(?:petite?s?|grande?s?|grosse?s?)\\s+)?(?:tranche|morceau|pot|verre|bol|assiette|cuill[eè]re|part|portion|bo[iî]te|sachet|tasse|louche|poign[ée]e|pi[eè]ce|carr[ée]|barre|paquet|canette|briquette|coupe|filet|grappe|quart|moiti[ée])(?:s|x)?'
+    + '(?:\\s+(?:à|a)\\s+(?:soupe|caf[ée]|th[ée]))?)\\s*(?:de\\s+|d[\'’]\\s*|du\\s+|des\\s+)(.+)$', 'i');
+  var RE_DEMI = /^(demie?)[\s-]+(.+)$/i;
   function splitFoodQty(text) {
-    var t = String(text || '').trim().replace(/\s+/g, ' '), rech = t, g = null, m;
+    var t = String(text || '').trim().replace(/\s+/g, ' '), rech = t, g = null, nombre = null, unite = '', m;
     if ((m = /^(.*?)[\s,:;-]*(\d+(?:[.,]\d+)?)\s*(?:g|gr|grammes?)\.?$/i.exec(t)) && m[1]) { rech = m[1]; g = toNum(m[2]); }
     else if ((m = /^(\d+(?:[.,]\d+)?)\s*(?:g|gr|grammes?)\.?\s+(.+)$/i.exec(t))) { rech = m[2]; g = toNum(m[1]); }
+    if ((m = RE_NOMBRE.exec(rech))) {
+      var w = m[1].toLowerCase(), n = w === '½' || w === '1/2' ? 0.5 : NOMBRES_MOTS[w] || toNum(w);
+      if (m[2]) n += 0.5;
+      if (numOk(n, 0.1, 100)) {
+        nombre = n; rech = m[3];
+        if ((m = RE_MESURE.exec(rech)) || (m = RE_DEMI.exec(rech))) { unite = m[1]; rech = m[2]; }
+      }
+    }
     rech = rech.replace(/^(?:(?:de la|du|des|de|un|une|le|la|les)\s+|(?:de l|d|l)['’]\s*)+/i, '').trim().slice(0, 60);
-    return { recherche: rech, grammes: numOk(g, 0.1, 5000) ? g : null };
+    return { recherche: rech, grammes: numOk(g, 0.1, 5000) ? g : null, nombre: nombre, unite: unite };
   }
   // Message réduit à des mensurations : { mesures: { waist, hip }, date } ; { erreur } si une valeur est hors limites ;
   // null si le message contient autre chose (il suit alors le chemin habituel).
@@ -1730,12 +1872,13 @@ button { cursor: pointer; }
   function countEntries(days) { var n = 0; days.forEach(function (d) { n += (d.entries || []).length; }); return n; }
   // Les favoris retirés restent dans la sauvegarde : une restauration ne doit pas les faire revenir.
   // Les aliments retirés de Mes aliments restent aussi dans la sauvegarde, pour la même raison.
-  function buildBackup(days, profile, nowIso, favoris, mesAliments) {
+  // Vos portions aussi, retirées comprises.
+  function buildBackup(days, profile, nowIso, favoris, mesAliments, mesPortions) {
     var list = days.filter(dayHasData).sort(function (a, b) { return a.date < b.date ? -1 : 1; }).map(function (d) {
       return { date: d.date, entries: d.entries || [], steps: d.steps == null ? null : d.steps, stepsAt: d.stepsAt || null, acts: d.acts || [], weight: d.weight == null ? null : d.weight, weightAt: d.weightAt || null,
         waist: d.waist == null ? null : d.waist, waistAt: d.waistAt || null, hip: d.hip == null ? null : d.hip, hipAt: d.hipAt || null };
     });
-    return { format: FORMAT, version: 1, exporteLe: nowIso, fuseau: TZ, lignes: countEntries(list), profil: profile || null, favoris: (favoris || []).slice(), mesAliments: (mesAliments || []).slice(), jours: list };
+    return { format: FORMAT, version: 1, exporteLe: nowIso, fuseau: TZ, lignes: countEntries(list), profil: profile || null, favoris: (favoris || []).slice(), mesAliments: (mesAliments || []).slice(), mesPortions: (mesPortions || []).slice(), jours: list };
   }
   function sanitizeEntry(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -1750,7 +1893,7 @@ button { cursor: pointer; }
     });
     return {
       id: id, meal: raw.meal, time: isTime(raw.time) ? raw.time : null, tdec: !!raw.tdec,
-      food: food, qtyText: clip(str(raw.qtyText), 60), grams: r1(grams), qdec: !!raw.qdec,
+      food: food, qtyText: clip(str(raw.qtyText), 60), grams: r1(grams), qdec: !!raw.qdec, portion: portionDeLigne(raw.portion, grams),
       ref: typeof raw.ref === 'string' ? clip(raw.ref, 40) : null,
       src: SRC_LABEL[raw.src] ? raw.src : 'manuel', per100: s.per100,
       kcal: v.kcal, p: v.p, g: v.g, l: v.l, f: v.f,
@@ -1786,7 +1929,7 @@ button { cursor: pointer; }
     var s = sanitizePer100(raw.per100);
     if (!s.ok) return null;
     return {
-      food: food, qtyText: clip(str(raw.qtyText), 60), grams: r1(grams), qdec: !!raw.qdec,
+      food: food, qtyText: clip(str(raw.qtyText), 60), grams: r1(grams), qdec: !!raw.qdec, portion: portionDeLigne(raw.portion, grams),
       ref: typeof raw.ref === 'string' ? clip(raw.ref, 40) : null, src: SRC_LABEL[raw.src] ? raw.src : 'manuel', per100: s.per100,
       unc: UNC.indexOf(raw.unc) >= 0 ? raw.unc : 'moyenne', note: clip(str(raw.note), 300),
       groups: (Array.isArray(raw.groups) ? raw.groups : []).filter(function (g) { return typeof g === 'string' && g.length < 20; }).slice(0, 6)
@@ -1806,6 +1949,8 @@ button { cursor: pointer; }
   }
   // Fusion des favoris : par identifiant, la version modifiée le plus récemment l'emporte.
   function mergeFavoris(local, incoming) { return mergeList(local || [], incoming || []); }
+  // Fusion de vos portions : de même, par identifiant.
+  function mergePortionsPerso(local, incoming) { return mergeList(local || [], incoming || []); }
   function parseBackup(text) {
     var doc;
     try { doc = JSON.parse(text); } catch (e) { return { ok: false, error: "Ce fichier n'est pas un fichier de sauvegarde lisible." }; }
@@ -1843,7 +1988,13 @@ button { cursor: pointer; }
       if (!m || seenM[m.id]) { ignored++; return; }
       seenM[m.id] = 1; mesAliments.push(m);
     });
-    return { ok: true, days: days, lignes: countEntries(days), ignored: ignored, exporteLe: str(doc.exporteLe), profile: sanitizeProfile(doc.profil), favoris: favoris, mesAliments: mesAliments };
+    var mesPortions = [], seenP = {};
+    (Array.isArray(doc.mesPortions) ? doc.mesPortions : []).forEach(function (raw) {
+      var p = sanitizePortionPerso(raw);
+      if (!p || seenP[p.id]) { ignored++; return; }
+      seenP[p.id] = 1; mesPortions.push(p);
+    });
+    return { ok: true, days: days, lignes: countEntries(days), ignored: ignored, exporteLe: str(doc.exporteLe), profile: sanitizeProfile(doc.profil), favoris: favoris, mesAliments: mesAliments, mesPortions: mesPortions };
   }
   function stamp(e) { return e.updatedAt || e.createdAt || ''; }
   function mergeList(existing, incoming) {
@@ -2155,7 +2306,11 @@ button { cursor: pointer; }
     buildBackup: buildBackup, parseBackup: parseBackup, sanitizeEntry: sanitizeEntry, sanitizeAct: sanitizeAct, sanitizeProfile: sanitizeProfile,
     sanitizeItem: sanitizeItem, sanitizeFavorite: sanitizeFavorite, mergeFavoris: mergeFavoris,
     mergeList: mergeList, planMerge: planMerge, countEntries: countEntries,
-    flatRows: flatRows, buildCsv: buildCsv, buildWorkbook: buildWorkbook
+    flatRows: flatRows, buildCsv: buildCsv, buildWorkbook: buildWorkbook,
+    POIDS_PORTION: POIDS_PORTION, portionComptable: portionComptable, sanitizePortion: sanitizePortion, grammesPortion: grammesPortion, texteNombre: texteNombre,
+    texteQuantite: texteQuantite, memePortion: memePortion, quantiteDeclaree: quantiteDeclaree, portionDeLigne: portionDeLigne,
+    sanitizePortionPerso: sanitizePortionPerso, makePortionPerso: makePortionPerso, portionsPersoDe: portionsPersoDe, unitesAliment: unitesAliment,
+    nomPortionLibre: nomPortionLibre, uniteDesignee: uniteDesignee, mergePortionsPerso: mergePortionsPerso, mesPortionsLines: mesPortionsLines, singulier: singulier
   };
 });
 
@@ -2454,7 +2609,7 @@ button { cursor: pointer; }
   // ------------------------------------------------------------------ état
   var S = {
     view: 'journal', date: null, today: null, week: null, days: new Map(), wIdx: [], mIdx: [],
-    meta: { k: 'meta', schema: 1, createdAt: null, lastBackupAt: null, lastBackupLignes: 0, changes: 0, profile: null, favoris: [], mesAliments: [] },
+    meta: { k: 'meta', schema: 1, createdAt: null, lastBackupAt: null, lastBackupLignes: 0, changes: 0, profile: null, favoris: [], mesAliments: [], mesPortions: [], dernieresUnites: {} },
     storeKind: 'attente', persist: null, usage: null, loss: null, ready: false,
     thread: [], turns: [], busy: false, ecrit: false, abort: null, caps: { done: false, sample: null, sansJson: false, downloads: null },
     histRange: 'semaine', refQuery: '', selfTest: null, flash: {}, scrollEnd: false, install: null, al: { q: '', famille: '', tri: 'nom' }
@@ -2550,7 +2705,7 @@ button { cursor: pointer; }
     Depot.setSentinel({ lignes: C.countEntries(days), jours: days.filter(C.dayHasData).length, le: new Date().toISOString() });
     clearTimeout(snapTimer);
     snapTimer = setTimeout(function () {
-      var text = JSON.stringify(C.buildBackup(Array.from(S.days.values()), S.meta.profile, new Date().toISOString(), S.meta.favoris, S.meta.mesAliments));
+      var text = JSON.stringify(C.buildBackup(Array.from(S.days.values()), S.meta.profile, new Date().toISOString(), S.meta.favoris, S.meta.mesAliments, S.meta.mesPortions));
       if (text.length <= 1800000) Depot.setSnapshot(JSON.parse(text));
     }, 1200);
   }
@@ -2754,10 +2909,10 @@ button { cursor: pointer; }
       var opts = { cache: false, signal: S.abort.signal, onText: function () { if (S.busy && !S.ecrit) { S.ecrit = true; renderSaisie(); } } };
       if (S.meta.analyse === 'rapide') opts.modelTier = 'quick';
       var input = [{ role: 'user', content: INSTRUCTIONS }].concat(S.turns.slice(-6))
-        .concat([{ role: 'user', content: C.buildContext({ days: S.days, now: now, text: text, perso: S.meta.mesAliments }) }]);
+        .concat([{ role: 'user', content: C.buildContext({ days: S.days, now: now, text: text, perso: S.meta.mesAliments, mesPortions: S.meta.mesPortions }) }]);
       var resp = await demanderJson(input, opts);
       S.turns.push({ role: 'user', content: text }, { role: 'assistant', content: JSON.stringify(resp).slice(0, 3000) });
-      await appliquer(C.interpret(resp, { today: now.date, time: now.time, entries: recentEntries(now.date), perso: S.meta.mesAliments, nowIso: new Date().toISOString() }));
+      await appliquer(C.interpret(resp, { today: now.date, time: now.time, entries: recentEntries(now.date), perso: S.meta.mesAliments, mesPortions: S.meta.mesPortions, nowIso: new Date().toISOString() }));
     } catch (e) {
       var code = e && e.code;
       if (code !== 'cancelled') {
@@ -2829,7 +2984,7 @@ button { cursor: pointer; }
   async function exporter(kind) {
     var days = Array.from(S.days.values()), now = C.nowTunis(), data, name, text = null;
     try {
-      if (kind === 'json') { text = JSON.stringify(C.buildBackup(days, S.meta.profile, now.iso, S.meta.favoris, S.meta.mesAliments)); data = text; name = 'suivi-nutritionnel-sauvegarde-' + now.date + '.json'; }
+      if (kind === 'json') { text = JSON.stringify(C.buildBackup(days, S.meta.profile, now.iso, S.meta.favoris, S.meta.mesAliments, S.meta.mesPortions)); data = text; name = 'suivi-nutritionnel-sauvegarde-' + now.date + '.json'; }
       else if (kind === 'csv') { text = C.buildCsv(days); data = text; name = 'suivi-nutritionnel-' + now.date + '.csv'; }
       else { data = new Blob([await X.build(C.buildWorkbook(days, S.meta.profile, S.today))]); name = 'suivi-nutritionnel-' + now.date + '.xlsx'; }
     } catch (e) { toast('La préparation du fichier a échoué : ' + ((e && e.message) || 'erreur inconnue')); return false; }
@@ -2881,14 +3036,17 @@ button { cursor: pointer; }
     if (fav.stats.added || fav.stats.replaced) await saveFavoris(function (list) { list.length = 0; fav.list.forEach(function (f) { list.push(f); }); });
     var mes = C.mergeMesAliments(S.meta.mesAliments, parsed.mesAliments);
     if (mes.stats.added || mes.stats.replaced) await saveMesAliments(function (list) { list.length = 0; mes.list.forEach(function (m) { list.push(m); }); });
+    var por = C.mergePortionsPerso(S.meta.mesPortions, parsed.mesPortions);
+    if (por.stats.added || por.stats.replaced) await saveListe('mesPortions', function (list) { list.length = 0; por.list.forEach(function (x) { list.push(x); }); });
     var amorces = await amorcerMesAliments();
     S.loss = null;
     afterWrite();
-    return { plan: plan, profil: profil, favoris: fav.stats, mesAliments: { added: mes.stats.added + amorces.length, replaced: mes.stats.replaced } };
+    return { plan: plan, profil: profil, favoris: fav.stats, mesAliments: { added: mes.stats.added + amorces.length, replaced: mes.stats.replaced }, portions: por.stats };
   }
   function proposerRestauration(parsed, origine) {
     var plan = C.planMerge(S.days, parsed.days), fs = C.mergeFavoris(S.meta.favoris, parsed.favoris).stats, nf = fs.added + fs.replaced;
     var ms = C.mergeMesAliments(S.meta.mesAliments, parsed.mesAliments).stats, nm = ms.added + ms.replaced;
+    var ps = C.mergePortionsPerso(S.meta.mesPortions, parsed.mesPortions).stats, np = ps.added + ps.replaced;
     var corps = h('div', null,
       h('p', null, origine + ' : ' + parsed.days.length + ' journée' + (parsed.days.length > 1 ? 's' : '') + ', ' + parsed.lignes + ' ligne' + (parsed.lignes > 1 ? 's' : '') + (parsed.exporteLe ? ', du ' + C.stampTunis(parsed.exporteLe) : '') + '.'),
       h('ul', { class: 'puces' },
@@ -2898,16 +3056,17 @@ button { cursor: pointer; }
         plan.extras ? h('li', null, plan.extras + ' donnée' + (plan.extras > 1 ? 's' : '') + " d'activité ou de poids à reprendre") : null,
         nf ? h('li', null, nf + ' repas favori' + (nf > 1 ? 's' : '') + ' à ajouter ou à mettre à jour') : null,
         nm ? h('li', null, nm + ' aliment' + (nm > 1 ? 's' : '') + ' de Mes aliments à ajouter ou à mettre à jour') : null,
+        np ? h('li', null, np + ' portion' + (np > 1 ? 's' : '') + ' à vous à ajouter ou à mettre à jour') : null,
         parsed.ignored ? h('li', null, parsed.ignored + ' élément' + (parsed.ignored > 1 ? 's' : '') + ' illisible' + (parsed.ignored > 1 ? 's' : '') + ', ignoré' + (parsed.ignored > 1 ? 's' : '')) : null),
       h('p', { class: 'note' }, 'La restauration ajoute et met à jour. Elle ne supprime aucune ligne du journal actuel.'));
-    if (!plan.writes.length && !nf && !nm) { dialogue({ titre: 'Rien à restaurer', corps: corps, actions: [{ label: 'Fermer' }] }); return; }
+    if (!plan.writes.length && !nf && !nm && !np) { dialogue({ titre: 'Rien à restaurer', corps: corps, actions: [{ label: 'Fermer' }] }); return; }
     dialogue({
       titre: 'Restaurer ces données ?', corps: corps,
       actions: [{ label: 'Annuler' }, {
         label: 'Restaurer', kind: 'principal', onClick: async function () {
           var r = await appliquerRestauration(parsed);
-          var nfav = r.favoris.added + r.favoris.replaced, nmes = r.mesAliments.added + r.mesAliments.replaced;
-          toast('Restauration terminée : ' + r.plan.added + ' ligne' + (r.plan.added > 1 ? 's' : '') + ' ajoutée' + (r.plan.added > 1 ? 's' : '') + (nfav ? ', ' + nfav + ' favori' + (nfav > 1 ? 's' : '') : '') + (nmes ? ', ' + nmes + ' aliment' + (nmes > 1 ? 's' : '') + ' dans Mes aliments' : '') + '.');
+          var nfav = r.favoris.added + r.favoris.replaced, nmes = r.mesAliments.added + r.mesAliments.replaced, npor = r.portions.added + r.portions.replaced;
+          toast('Restauration terminée : ' + r.plan.added + ' ligne' + (r.plan.added > 1 ? 's' : '') + ' ajoutée' + (r.plan.added > 1 ? 's' : '') + (nfav ? ', ' + nfav + ' favori' + (nfav > 1 ? 's' : '') : '') + (nmes ? ', ' + nmes + ' aliment' + (nmes > 1 ? 's' : '') + ' dans Mes aliments' : '') + (npor ? ', ' + npor + ' portion' + (npor > 1 ? 's' : '') + ' à vous' : '') + '.');
           render();
         }
       }]
@@ -3043,6 +3202,127 @@ button { cursor: pointer; }
       }]
     });
   }
+  // --------------------------------------- quantité : grammes, ou nombre × unité
+  // Les puces de portions sont des unités : on en touche une, puis on indique le nombre (− et +, ou au clavier :
+  // 0,5 ; 1,5). Les grammes suivent : nombre × poids de l'unité, au dixième. Un poids tapé dans le champ des grammes
+  // l'emporte : c'est une quantité pesée, déclarée. Avec un poids moyen, la quantité reste estimée (≈).
+  // o : { prefix, grammes, per100 }.
+  function zoneQuantite(o) {
+    var px = o.prefix, unites = [], sel = null, per100 = o.per100 || null, enAttente = null, alimentId = null;
+    var q = h('input', { id: px + '-qte', type: 'number', inputmode: 'decimal', min: '0.1', max: '5000', step: '0.1', placeholder: 'grammes', value: o.grammes != null ? String(o.grammes) : '' });
+    var nb = h('input', { id: px + '-nombre', class: 'nb-champ', type: 'number', inputmode: 'decimal', min: '0.1', max: '100', step: 'any', 'aria-label': 'Nombre' });
+    var moins = h('button', { type: 'button', class: 'btn nb-pas', id: px + '-moins', 'aria-label': 'Un de moins' }, '−');
+    var plus = h('button', { type: 'button', class: 'btn nb-pas', id: px + '-plus', 'aria-label': 'Un de plus' }, '+');
+    var calc = h('span', { class: 'nb-calcul', id: px + '-calcul', 'aria-live': 'polite' });
+    var compteur = h('div', { class: 'compteur', id: px + '-compteur', hidden: true }, moins, nb, plus, calc);
+    var mention = h('p', { class: 'note nb-mention', id: px + '-mention', hidden: true });
+    var invite = h('p', { class: 'aide', id: px + '-invite', hidden: true });
+    var puces = h('div', { class: 'puces-portions', id: px + '-unites', role: 'group', 'aria-label': 'Unités' });
+    var deja = h('div', { class: 'puces-portions', id: px + '-deja' });
+    var node = h('div', { class: 'zone-unites' }, puces, invite, compteur, mention, deja);
+    function maj() {
+      compteur.hidden = mention.hidden = !sel;
+      Array.prototype.forEach.call(puces.children, function (b) { var on = b._u === sel; b.classList.toggle('choisie', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+      if (!sel) return;
+      var n = C.toNum(nb.value), moyen = sel.poids === 'moyen';
+      if (C.numOk(n, 0.1, 100)) {
+        var g = C.r1(n * sel.g), k = per100 ? C.computeValues(per100, g).kcal : null;
+        q.value = String(g);
+        calc.textContent = typo('× ' + sel.u + (moyen ? ' ≈\u00a0' : ' =\u00a0') + C.fmt1(g) + '\u00a0g' + (k == null ? '' : ', ' + (moyen ? '≈\u00a0' : '') + C.fmtInt(k) + '\u00a0kcal'));
+      } else {
+        q.value = '';
+        calc.textContent = typo('× ' + sel.u + ' (' + C.fmt1(sel.g) + ' g) : indiquez le nombre');
+      }
+      mention.textContent = typo(sel.poids === 'etiquette' ? "Poids de l'étiquette : quantité déclarée."
+        : sel.poids === 'perso' ? 'Votre portion : quantité déclarée.'
+        : 'Poids moyen : quantité estimée, marquée ≈. Pour plus de précision, pesez et indiquez les grammes.');
+    }
+    // n : nombre à mettre ; vide : true pour choisir l'unité sans nombre (dernière unité retenue pour cet aliment).
+    function choisirUnite(x, n, vide) {
+      sel = x;
+      if (n != null) nb.value = String(C.rnd2(n));
+      else if (enAttente != null) nb.value = String(enAttente);
+      else if (vide) nb.value = '';
+      else if (!C.numOk(C.toNum(nb.value), 0.1, 100)) nb.value = '1';
+      enAttente = null; invite.hidden = true;
+      maj();
+    }
+    function sansUnite() { sel = null; maj(); }
+    function setUnites(list) {
+      // Des grammes calculés pour l'aliment précédent ne passent pas au suivant.
+      if (sel) q.value = '';
+      unites = list || []; sel = null; enAttente = null; nb.value = ''; invite.hidden = true;
+      clear(puces); clear(deja);
+      unites.forEach(function (x) {
+        var b = h('button', { type: 'button', class: 'puce', 'aria-pressed': 'false', onclick: function () { choisirUnite(x); } },
+          x.u + ' = ' + C.fmt1(x.g) + ' g' + (x.poids === 'perso' ? ' (votre portion)' : ''));
+        b._u = x; puces.appendChild(b);
+      });
+      puces.hidden = !unites.length;
+      maj();
+    }
+    nb.addEventListener('input', maj);
+    plus.addEventListener('click', function () { var n = C.toNum(nb.value); nb.value = String(C.numOk(n, 0.1, 100) ? Math.min(100, C.rnd2(n + 1)) : 1); maj(); });
+    moins.addEventListener('click', function () {
+      var n = C.toNum(nb.value);
+      nb.value = String(!C.numOk(n, 0.1, 100) ? 1 : n - 1 >= 0.5 ? C.rnd2(n - 1) : Math.min(n, 0.5));
+      maj();
+    });
+    q.addEventListener('input', function () { if (sel) sansUnite(); });
+    return {
+      q: q, node: node,
+      nbUnites: function () { return unites.length; },
+      // Aliment choisi : ses unités, ses valeurs pour 100 g ; sa dernière unité est reprise, sans nombre, sauf si des
+      // grammes sont déjà écrits.
+      setAliment: function (a) {
+        alimentId = a ? a.id : null; per100 = a ? C.refPer100(a) : null;
+        setUnites(a ? C.unitesAliment(a, S.meta.mesPortions) : []);
+        var der = alimentId && S.meta.dernieresUnites ? S.meta.dernieresUnites[alimentId] : null, x = der ? unites.filter(function (u) { return u.u === der; })[0] : null;
+        if (x && q.value.trim() === '') choisirUnite(x, null, true);
+      },
+      // Ligne existante : ses unités, plus la sienne si la table ne l'a plus, avec son nombre.
+      setLigne: function (list, portion) {
+        var l = (list || []).slice(), x = portion ? l.filter(function (u) { return u.u === portion.u && u.g === portion.g; })[0] : null;
+        if (portion && !x) { x = { u: portion.u, g: portion.g, poids: portion.poids }; l.push(x); }
+        setUnites(l);
+        if (x) choisirUnite(x, portion.n);
+      },
+      // Nombre écrit dans la zone de saisie (« 3 dattes ») : l'unité désignée par les mots, sinon la dernière retenue,
+      // sinon elle reste à choisir parmi les puces.
+      attendreNombre: function (n, mots) {
+        var x = C.uniteDesignee(unites, mots) || sel;
+        if (x) { choisirUnite(x, n); return; }
+        if (!unites.length) return;
+        enAttente = n; invite.hidden = false;
+        invite.textContent = typo('Nombre indiqué : ' + C.texteNombre(n) + '. Touchez l\'unité qui convient, ou indiquez les grammes.');
+      },
+      grammesProposes: function (gs) {
+        clear(deja);
+        gs.forEach(function (g) { deja.appendChild(h('button', { type: 'button', class: 'puce', onclick: function () { q.value = g; sansUnite(); } }, C.fmt1(Number(g)) + ' g, déjà saisi')); });
+      },
+      vider: function () { alimentId = null; per100 = null; setUnites([]); },
+      // { grams, portion, qtyText, qdec } ou { erreur }.
+      lire: function () {
+        if (sel) {
+          var n = C.toNum(nb.value);
+          if (!C.numOk(n, 0.1, 100)) return { erreur: 'Indiquez le nombre de « ' + sel.u + ' » (entre 0,1 et 100), ou une quantité en grammes.' };
+          var p = C.sanitizePortion({ n: n, u: sel.u, g: sel.g, poids: sel.poids });
+          if (!p) return { erreur: 'Indiquez une quantité entre 0,1 et 5 000 g.' };
+          return { grams: C.grammesPortion(p), portion: p, qtyText: C.texteQuantite(p), qdec: C.quantiteDeclaree(p) };
+        }
+        var g = C.toNum(q.value);
+        if (!C.numOk(g, 0.1, 5000)) return { erreur: enAttente != null ? 'Touchez l\'unité de vos ' + C.texteNombre(enAttente) + ', ou indiquez une quantité entre 0,1 et 5 000 g.' : 'Indiquez une quantité entre 0,1 et 5 000 g.' };
+        return { grams: C.r1(g), portion: null, qtyText: '', qdec: true };
+      }
+    };
+  }
+  // Dernière unité choisie pour un aliment, gardée sur le téléphone ; une saisie en grammes l'efface.
+  function retenirUnite(alimentId, portion) {
+    if (!alimentId) return;
+    var m = Object.assign({}, S.meta.dernieresUnites || {});
+    if (portion) m[alimentId] = portion.u; else delete m[alimentId];
+    S.meta.dernieresUnites = m;
+  }
   function dialogueLigne(date, id) {
     var doc = S.days.get(date), e = doc && doc.entries.find(function (x) { return x.id === id; });
     if (!e) return;
@@ -3051,7 +3331,13 @@ button { cursor: pointer; }
     // Valeurs actuelles du même aliment (table ou Mes aliments), quand elles diffèrent de celles de la ligne.
     var connu = annulee ? null : C.resoudreAliment(e.ref, e.food, S.meta.mesAliments), vc = connu ? C.valeursConnues(connu) : null;
     var autre = vc && !C.memesValeurs(e.per100, vc.per100) ? C.computeValues(vc.per100, e.grams) : null;
-    var q = h('input', { id: 'l-qte', type: 'number', inputmode: 'decimal', min: '0.1', max: '5000', step: '0.1', value: String(e.grams) });
+    var zq = zoneQuantite({ prefix: 'l', grammes: e.grams, per100: e.per100 }), q = zq.q;
+    var aliment = ref || (mes ? C.persoCommeRef(mes) : null);
+    if (!annulee) zq.setLigne(C.unitesAliment(aliment, S.meta.mesPortions), e.portion || null);
+    var qte = e.portion
+      ? 'Quantité ' + (e.qdec ? 'déclarée' : 'estimée') + ' : ' + C.texteQuantite(e.portion) + ' (' + C.POIDS_PORTION[e.portion.poids] + ', ' + C.fmt1(e.portion.g) + " g l'unité)"
+      : 'Quantité ' + (e.qdec ? 'déclarée' : 'estimée' + (e.qtyText ? ' à partir de « ' + e.qtyText + ' »' : ''));
+    var hv = function (v) { return v === '' || v == null ? 'vide' : /^-?\d+(\.\d+)?$/.test(String(v)) ? C.fmt1(Number(v)) : String(v); };
     var repas = selectRepas('l-repas', e.meal);
     var heure = h('input', { id: 'l-heure', type: 'time', value: e.time || '' });
     var corps = h('div', null,
@@ -3063,7 +3349,7 @@ button { cursor: pointer; }
         h('div', null, h('dt', { text: 'Lipides' }), h('dd', { text: gr(e.l) })),
         h('div', null, h('dt', { text: 'Fibres' }), h('dd', { text: e.f == null ? 'inconnues' : gr(e.f) }))),
       h('p', { class: 'note', text: 'Pour 100 g : ' + kcal(e.per100.kcal) + ', protéines ' + C.fmt1(e.per100.p) + ', glucides ' + C.fmt1(e.per100.g) + ', lipides ' + C.fmt1(e.per100.l) + (e.per100.f == null ? '' : ', fibres ' + C.fmt1(e.per100.f)) + '.' }),
-      h('p', { class: 'note', id: 'l-source', text: 'Source : ' + (ref ? (C.memesValeurs(e.per100, C.refPer100(ref)) ? C.sourceDetail(ref) : 'table de référence, dans une version antérieure à la table actuelle') : C.SRC_LABEL[e.src] + (mes ? ', gardée dans Mes aliments (« ' + mes.nom + ' »)' : '')) + '. Incertitude ' + e.unc + '. Quantité ' + (e.qdec ? 'déclarée' : 'estimée' + (e.qtyText ? ' à partir de « ' + e.qtyText + ' »' : '')) + '.' }),
+      h('p', { class: 'note', id: 'l-source', text: 'Source : ' + (ref ? (C.memesValeurs(e.per100, C.refPer100(ref)) ? C.sourceDetail(ref) : 'table de référence, dans une version antérieure à la table actuelle') : C.SRC_LABEL[e.src] + (mes ? ', gardée dans Mes aliments (« ' + mes.nom + ' »)' : '')) + '. Incertitude ' + e.unc + '. ' + qte + '.' }),
       e.note ? h('p', { class: 'note', text: 'Hypothèse : ' + e.note }) : null,
       e.orig ? h('p', { class: 'note', text: phrase('Origine : ' + e.orig) }) : null,
       autre ? h('div', { class: 'aligner', id: 'l-aligner' },
@@ -3076,23 +3362,23 @@ button { cursor: pointer; }
           toast('Valeurs reprises. L\'ancienne valeur reste dans les modifications de la ligne.');
           render();
         } }, 'Reprendre ces valeurs')) : null,
+      annulee ? null : zq.node,
       annulee ? null : h('div', { class: 'grille-2' }, champ('Quantité (g)', q), champ('Heure', heure)),
-      annulee ? null : (ref ? h('div', { class: 'puces-portions' }, ref.portions.map(function (p) {
-        return h('button', { type: 'button', class: 'puce', onclick: function () { q.value = String(p.g); } }, p.u + ' = ' + C.fmt1(p.g) + ' g');
-      })) : null),
       annulee ? null : champ('Repas', repas),
       e.hist && e.hist.length ? h('details', { class: 'historique-ligne' }, h('summary', { text: 'Modifications (' + e.hist.length + ')' }),
-        h('ul', { class: 'puces' }, e.hist.map(function (x) { return h('li', { text: C.stampTunis(x.at) + ' : ' + x.champ + ', ' + (x.de === '' ? 'vide' : x.de) + ' → ' + (x.a === '' ? 'vide' : x.a) }); }))) : null);
+        h('ul', { class: 'puces' }, e.hist.map(function (x) { return h('li', { text: typo(C.stampTunis(x.at) + ' : ' + x.champ + ', ' + hv(x.de) + ' → ' + hv(x.a)) }); }))) : null);
     var actions = [{ label: 'Fermer' }];
     if (annulee) actions.push({ label: 'Rétablir la ligne', kind: 'principal', onClick: async function () { await setEntryStatus(date, id, 'active'); toast('Ligne rétablie.'); render(); } });
     else {
       actions.push({ label: 'Annuler la ligne', kind: 'danger', onClick: async function () { await setEntryStatus(date, id, 'annulee'); toast('Ligne annulée. Elle reste dans l\'historique.'); render(); } });
       actions.push({
         label: 'Enregistrer', kind: 'principal', onClick: async function () {
-          var g = C.toNum(q.value);
-          if (!C.numOk(g, 0.1, 5000)) { erreurChamp(corps, 'Indiquez une quantité entre 0,1 et 5 000 g.'); return false; }
+          var r = zq.lire();
+          if (r.erreur) { erreurChamp(corps, r.erreur); return false; }
           var ch = {};
-          if (C.r1(g) !== e.grams) ch.grams = g;
+          if (r.portion) { if (!C.memePortion(e.portion || null, r.portion)) ch.portion = r.portion; }
+          else if (e.portion || r.grams !== e.grams) { ch.grams = r.grams; ch.portion = null; }
+          if (ch.portion !== undefined && aliment) retenirUnite(aliment.id, ch.portion);
           if (repas.value !== e.meal) ch.meal = repas.value;
           if ((heure.value || null) !== e.time && (heure.value === '' || C.isTime(heure.value))) ch.time = heure.value || null;
           if (Object.keys(ch).length) { await correct(date, id, ch); toast('Correction enregistrée, totaux recalculés.'); render(); }
@@ -3104,12 +3390,11 @@ button { cursor: pointer; }
   // o (facultatif) : { recherche, grammes } tirés de la zone de saisie dans la version web.
   function dialogueManuel(o) {
     o = o && typeof o === 'object' && (typeof o.recherche === 'string' || o.aliment) ? o : {};
-    var now = C.nowTunis(), choisi = null, autre = false, confirmeDoublon = false;
+    var now = C.nowTunis(), choisi = null, autre = false, confirmeDoublon = false, premier = true;
     var rech = h('input', { id: 'm-rech', type: 'search', placeholder: 'Par exemple : couscous, pain, œuf', autocomplete: 'off', value: o.recherche || '' });
     var liste = h('div', { class: 'resultats', role: 'listbox', 'aria-label': 'Aliments trouvés' });
     var selection = h('p', { class: 'selection', hidden: true });
-    var portions = h('div', { class: 'puces-portions' });
-    var q = h('input', { id: 'm-qte', type: 'number', inputmode: 'decimal', min: '0.1', max: '5000', step: '0.1', placeholder: 'grammes', value: o.grammes != null ? String(o.grammes) : '' });
+    var zq = zoneQuantite({ prefix: 'm', grammes: o.grammes }), q = zq.q;
     var repas = selectRepas('m-repas', C.inferMeal(now.time));
     var date = h('input', { id: 'm-date', type: 'date', value: S.date, max: now.date });
     var heure = h('input', { id: 'm-heure', type: 'time', value: S.date === now.date ? now.time : '' });
@@ -3121,18 +3406,22 @@ button { cursor: pointer; }
       h('div', { class: 'grille-3' }, champ('kcal', vk), champ('Protéines', vp), champ('Glucides', vg), champ('Lipides', vl), champ('Fibres', vf)));
     var bascule = h('button', { type: 'button', class: 'lien', onclick: function () {
       autre = !autre; blocAutre.hidden = !autre; blocRef.hidden = autre;
+      if (autre) zq.vider(); else if (choisi) zq.setAliment(choisi);
       bascule.textContent = autre ? 'Choisir dans la table de référence' : "L'aliment n'est pas dans la table";
     } }, "L'aliment n'est pas dans la table");
     function choisir(a) {
       choisi = a; clear(liste); rech.value = '';
       selection.hidden = false; selection.textContent = typo(a.nom + (a.perso ? ' (Mes aliments)' : '') + ' : ' + kcal(a.kcal) + ' pour 100 g');
-      clear(portions);
-      a.portions.forEach(function (p) { portions.appendChild(h('button', { type: 'button', class: 'puce', onclick: function () { q.value = String(p.g); } }, p.u + ' = ' + C.fmt1(p.g) + ' g')); });
-      // Aliment sans portions usuelles (Mes aliments) : les quantités déjà saisies sont proposées.
-      if (!a.portions.length) {
+      zq.setAliment(a);
+      // Aliment sans unité (Mes aliments sans portion à vous) : les quantités déjà saisies sont proposées.
+      if (!zq.nbUnites()) {
         var c = C.consoAliments(S.days, S.meta.mesAliments)[a.id], gs = c ? Object.keys(c.grams).sort(function (x, y) { return c.grams[y] - c.grams[x] || Number(x) - Number(y); }).slice(0, 4) : [];
-        gs.forEach(function (g) { portions.appendChild(h('button', { type: 'button', class: 'puce', onclick: function () { q.value = g; } }, C.fmt1(Number(g)) + ' g, déjà saisi')); });
+        zq.grammesProposes(gs);
       }
+      // Nombre écrit dans la zone de saisie (« 3 dattes ») : repris pour le premier aliment choisi, sauf si des grammes
+      // sont aussi écrits (ils l'emportent).
+      if (premier && o.nombre != null && o.grammes == null) zq.attendreNombre(o.nombre, o.unite || o.recherche);
+      premier = false;
     }
     function chercher() {
       clear(liste);
@@ -3146,7 +3435,7 @@ button { cursor: pointer; }
     rech.addEventListener('input', chercher);
     if (o.recherche) chercher();
     if (o.aliment) { choisir(o.aliment); setTimeout(function () { try { q.focus(); } catch (e) { /* rien */ } }, 60); }
-    var blocRef = h('div', null, champ('Aliment', rech), liste, selection, portions);
+    var blocRef = h('div', null, champ('Aliment', rech), liste, selection, zq.node);
     var corps = h('div', null, blocRef, blocAutre, bascule,
       h('div', { class: 'grille-2' }, champ('Quantité (g)', q), champ('Repas', repas)),
       h('div', { class: 'grille-2' }, champ('Date', date), champ('Heure', heure)));
@@ -3154,9 +3443,9 @@ button { cursor: pointer; }
       titre: 'Saisie manuelle', corps: corps,
       actions: [{ label: 'Fermer' }, {
         label: 'Enregistrer', kind: 'principal', onClick: async function () {
-          var g = C.toNum(q.value), d = date.value;
+          var r = zq.lire(), d = date.value;
           if (!C.isDate(d) || d > C.nowTunis().date) { erreurChamp(corps, 'Indiquez une date valide, au plus tard aujourd\'hui.'); return false; }
-          if (!C.numOk(g, 0.1, 5000)) { erreurChamp(corps, 'Indiquez une quantité entre 0,1 et 5 000 g.'); return false; }
+          if (r.erreur) { erreurChamp(corps, r.erreur); return false; }
           var data, rangement = null;
           if (autre) {
             var name = nom.value.trim().replace(/\s+/g, ' ');
@@ -3171,7 +3460,7 @@ button { cursor: pointer; }
               ? { food: choisi.perso.nom, ref: choisi.perso.id, src: choisi.perso.src, per100: C.clone(choisi.perso.per100), unc: choisi.perso.unc, groups: choisi.perso.groups.slice(), note: '' }
               : { food: choisi.nom, ref: choisi.id, src: 'ref', per100: C.refPer100(choisi), unc: choisi.inc, groups: choisi.groupes.slice(), note: '' };
           }
-          Object.assign(data, { meal: repas.value, time: C.isTime(heure.value) ? heure.value : null, tdec: C.isTime(heure.value), qtyText: '', grams: g, qdec: true });
+          Object.assign(data, { meal: repas.value, time: C.isTime(heure.value) ? heure.value : null, tdec: C.isTime(heure.value), qtyText: r.qtyText, grams: r.grams, qdec: r.qdec, portion: r.portion });
           var cur = S.days.get(d);
           if (!confirmeDoublon && C.findDuplicates((cur && cur.entries) || [], data).length) {
             confirmeDoublon = true;
@@ -3198,6 +3487,7 @@ button { cursor: pointer; }
               remarques.push('« ' + mm.nom + ' » est rangé dans Mes aliments : ses valeurs seront reprises aux prochaines saisies.');
             }
           }
+          if (!autre && choisi) retenirUnite(choisi.id, r.portion);
           var made = await addEntries([{ date: d, data: data }]);
           pushCard({ type: 'enregistre', made: made, remarks: remarques });
           S.date = d; S.view = 'journal'; render();
@@ -3584,7 +3874,8 @@ button { cursor: pointer; }
     if (c.type === 'confirmer') {
       var items = c.corrections.map(function (x) {
         var parts = [];
-        if (x.changes.grams != null) parts.push(C.fmt1(x.entry.grams) + ' g → ' + C.fmt1(x.changes.grams) + ' g');
+        if (x.changes.portion) parts.push((x.entry.qtyText || C.fmt1(x.entry.grams) + ' g') + ' → ' + C.texteQuantite(x.changes.portion) + ' (' + C.fmt1(x.entry.grams) + ' g → ' + C.fmt1(C.grammesPortion(x.changes.portion)) + ' g)');
+        else if (x.changes.grams != null) parts.push(C.fmt1(x.entry.grams) + ' g → ' + C.fmt1(x.changes.grams) + ' g');
         if (x.changes.meal) parts.push(C.MEAL_LABEL[x.entry.meal] + ' → ' + C.MEAL_LABEL[x.changes.meal]);
         if (x.changes.time) parts.push((x.entry.time || 'sans heure') + ' → ' + x.changes.time);
         return 'Corriger ' + x.entry.food + ' (' + C.frDate(x.date, 'moyen') + ') : ' + parts.join(' ; ');
@@ -4291,7 +4582,7 @@ button { cursor: pointer; }
       h('p', { class: 'note', text: "Chaque personne qui l'ouvre a son propre journal, vide au départ, sur son téléphone. " + (C.isDate(d) ? 'Version du ' + C.frDate(d, 'long').replace(/^\S+ /, '') + '. ' : '') + "Une nouvelle version publiée est prise automatiquement à l'ouverture suivante, avec une connexion ; les données restent en place." })]);
   }
   function vueDonnees() {
-    var out = [], days = Array.from(S.days.values()), lignes = C.countEntries(days), jours = days.filter(C.dayHasData).length, p = S.meta.profile || {}, nfav = C.activeFavorites(S.meta.favoris).length, nmes = C.persoActifs(S.meta.mesAliments).length;
+    var out = [], days = Array.from(S.days.values()), lignes = C.countEntries(days), jours = days.filter(C.dayHasData).length, p = S.meta.profile || {}, nfav = C.activeFavorites(S.meta.favoris).length, nmes = C.persoActifs(S.meta.mesAliments).length, npor = (S.meta.mesPortions || []).filter(function (x) { return x.status !== 'retire'; }).length;
     // Profil
     var sexe = h('select', { id: 'pr-sexe' }, h('option', { value: '', selected: !p.sexe }, 'À choisir'), h('option', { value: 'f', selected: p.sexe === 'f' }, 'Femme'), h('option', { value: 'h', selected: p.sexe === 'h' }, 'Homme'));
     var nais = h('input', { id: 'pr-naissance', type: 'number', inputmode: 'numeric', min: '1900', max: String(Number(S.today.slice(0, 4))), step: '1', value: p.naissance ? String(p.naissance) : '', placeholder: 'ex. 1985' });
@@ -4328,7 +4619,7 @@ button { cursor: pointer; }
     var taillOct = S.usage && S.usage.usage ? ' ; environ ' + C.fmt1(S.usage.usage / 1048576) + ' Mo utilisés' : '';
     out.push(section('Où sont mes données', [h('dl', { class: 'fiche' },
       h('div', null, h('dt', { text: 'Emplacement' }), h('dd', { id: 'etat-stockage', text: noms[S.storeKind] + ', sur cet appareil' })),
-      h('div', null, h('dt', { text: 'Contenu' }), h('dd', { id: 'etat-contenu', text: jours + ' journée' + (jours > 1 ? 's' : '') + ', ' + lignes + ' ligne' + (lignes > 1 ? 's' : '') + (nfav ? ', ' + nfav + ' repas favori' + (nfav > 1 ? 's' : '') : '') + (nmes ? ', ' + nmes + ' aliment' + (nmes > 1 ? 's' : '') + ' dans Mes aliments' : '') + taillOct })),
+      h('div', null, h('dt', { text: 'Contenu' }), h('dd', { id: 'etat-contenu', text: jours + ' journée' + (jours > 1 ? 's' : '') + ', ' + lignes + ' ligne' + (lignes > 1 ? 's' : '') + (nfav ? ', ' + nfav + ' repas favori' + (nfav > 1 ? 's' : '') : '') + (nmes ? ', ' + nmes + ' aliment' + (nmes > 1 ? 's' : '') + ' dans Mes aliments' : '') + (npor ? ', ' + npor + ' portion' + (npor > 1 ? 's' : '') + ' à vous' : '') + taillOct })),
       h('div', null, h('dt', { text: 'Protection' }), h('dd', { text: S.persist === true ? 'Le navigateur a accepté de ne pas effacer ces données de lui-même' : 'Non garantie : le système peut effacer ces données si la place manque' })),
       h('div', null, h('dt', { text: 'Dernière sauvegarde en fichier' }), h('dd', { id: 'etat-sauvegarde', text: S.meta.lastBackupAt ? C.stampTunis(S.meta.lastBackupAt) + ' (' + (S.meta.lastBackupLignes || 0) + ' lignes) ; ' + (S.meta.changes || 0) + ' changement(s) depuis' : 'aucune' }))),
       h('p', { class: 'note', text: WEB ? "Le journal n'existe que sur ce téléphone, dans ce navigateur. Effacer les données du site, désinstaller l'application ou changer de téléphone l'efface : gardez un fichier de sauvegarde à jour. Rien n'est envoyé sur Internet." : "Le journal n'existe que sur cet appareil. Vider les données de l'application Claude, la désinstaller ou changer de téléphone l'efface : gardez un fichier de sauvegarde à jour." })]));
@@ -4337,7 +4628,7 @@ button { cursor: pointer; }
       h('button', { type: 'button', class: 'btn', id: 'btn-excel', onclick: function () { exporter('xlsx'); } }, 'Exporter en Excel (.xlsx)'),
       h('button', { type: 'button', class: 'btn', id: 'btn-csv', onclick: function () { exporter('csv'); } }, 'Exporter en CSV'),
       h('button', { type: 'button', class: 'btn', id: 'btn-restaurer', onclick: function () { $('fichier-restauration').click(); } }, 'Restaurer une sauvegarde')),
-      h('p', { class: 'note', text: (WEB ? 'Chaque fichier est téléchargé par le navigateur, dans le dossier Téléchargements du téléphone. ' : 'Chaque fichier est enregistré sur le téléphone après votre confirmation. ') + 'Le classeur Excel contient les feuilles Aliments, Historique quotidien (avec la tendance du poids), Synthèse hebdomadaire, Activités et Profil, avec leurs formules. La sauvegarde (.json) contient aussi vos repas favoris et Mes aliments ; la restauration se fait à partir de ce fichier.' })]));
+      h('p', { class: 'note', text: (WEB ? 'Chaque fichier est téléchargé par le navigateur, dans le dossier Téléchargements du téléphone. ' : 'Chaque fichier est enregistré sur le téléphone après votre confirmation. ') + 'Le classeur Excel contient les feuilles Aliments, Historique quotidien (avec la tendance du poids), Synthèse hebdomadaire, Activités et Profil, avec leurs formules. La sauvegarde (.json) contient aussi vos repas favoris, Mes aliments et vos portions ; la restauration se fait à partir de ce fichier.' })]));
     // Vérification
     var st = S.selfTest;
     out.push(section('Vérifier le fonctionnement', [h('div', { class: 'bloc-actions' }, h('button', { type: 'button', class: 'btn', id: 'btn-test', onclick: autoTest }, st ? 'Relancer la vérification' : 'Lancer la vérification')),
@@ -4346,6 +4637,7 @@ button { cursor: pointer; }
         st.ia && st.ia.detail ? h('span', { class: 'note', text: st.ia.detail }) : null) : null]));
     out.push(section('Méthode et limites', h('ul', { class: 'puces' },
       h('li', { text: 'Calories et macronutriments : valeur pour 100 g multipliée par les grammes. Glucides hors fibres.' }),
+      h('li', { id: 'methode-nombre', text: "Quantité en nombre : nombre multiplié par le poids de l'unité, au dixième de gramme. Poids de l'étiquette (produits de marque) ou de vos portions : quantité déclarée. Poids moyen (Ciqual, recettes) : quantité estimée, marquée ≈." }),
       h('li', { text: 'Métabolisme de base : formule de Mifflin-St Jeor (poids, taille, âge, sexe).' }),
       h('li', { text: 'Marche : longueur du pas estimée à 0,414 fois la taille ; 0,5 kcal par kilogramme et par kilomètre, en plus du repos.' }),
       h('li', { text: 'Digestion : 10 % des apports. Autres activités : (MET − 1) × poids × durée en heures.' }),
@@ -4541,6 +4833,40 @@ button { cursor: pointer; }
       }]
     });
   }
+  // Vos portions : nom et poids, pesé ou mesuré une fois. Proposées ensuite comme unités de cet aliment.
+  function dialoguePortionPerso(a, apres) {
+    var nom = h('input', { id: 'pp-nom', type: 'text', maxlength: '60', autocomplete: 'off', placeholder: 'Par exemple : 1 café du matin' });
+    var poids = h('input', { id: 'pp-poids', type: 'number', inputmode: 'decimal', min: '0.1', max: '5000', step: '0.1' });
+    var corps = h('div', null, h('p', { class: 'dl-meta', text: a.nom }),
+      champ('Nom de la portion', nom), champ('Poids (g)', poids, 'Pesez-la une fois. Pour une boisson, comptez 1 g par ml (huile : 0,92 g par ml).'),
+      h('p', { class: 'note', text: 'Elle sera proposée comme unité à la saisie de cet aliment, avec une quantité déclarée.' + (WEB ? '' : ' Claude la connaîtra aussi : écrivez son nom dans vos messages.') }));
+    dialogue({
+      titre: 'Ajouter une portion', corps: corps,
+      actions: [{ label: 'Fermer' }, {
+        label: 'Enregistrer', kind: 'principal', onClick: async function () {
+          var u = nom.value.trim().replace(/\s+/g, ' '), g = C.toNum(poids.value);
+          if (!u || !C.norm(u)) { erreurChamp(corps, 'Indiquez le nom de la portion.'); return false; }
+          if (!C.nomPortionLibre(a, S.meta.mesPortions, u)) { erreurChamp(corps, 'Ce nom est déjà une unité de cet aliment, ou un simple poids : choisissez-en un autre, par exemple « 1 tranche de mon pain ».'); return false; }
+          if (!C.numOk(g, 0.1, 5000)) { erreurChamp(corps, 'Indiquez un poids entre 0,1 et 5 000 g.'); return false; }
+          var p = await saveListe('mesPortions', function (list, now) { var x = C.makePortionPerso({ ref: a.id, u: u, g: g }, now); if (x) list.push(x); return x; });
+          if (!p) { erreurChamp(corps, "La portion n'a pas pu être enregistrée."); return false; }
+          toast('Portion enregistrée : ' + p.u + ' = ' + C.fmt1(p.g) + ' g.');
+          render();
+          if (apres) setTimeout(apres, 0);
+        }
+      }]
+    });
+  }
+  function confirmerRetraitPortion(p, apres) {
+    dialogue({
+      titre: 'Retirer cette portion ?', corps: h('p', { text: typo('« ' + p.u + ' » (' + C.fmt1(p.g) + ' g) ne sera plus proposée. Les lignes déjà enregistrées gardent leur quantité.') }),
+      actions: [{ label: 'Annuler' }, { label: 'Retirer', kind: 'danger', onClick: async function () {
+        await saveListe('mesPortions', function (list, now) { var x = list.find(function (y) { return y.id === p.id; }); if (x) { x.status = 'retire'; x.updatedAt = now; } return x; });
+        toast('Portion retirée.'); render();
+        if (apres) setTimeout(apres, 0);
+      } }]
+    });
+  }
   function dialogueAliment(a0) {
     var m = a0.perso ? C.persoIndex(S.meta.mesAliments).byId[a0.perso.id] : null;
     if (a0.perso && !m) return;
@@ -4550,6 +4876,8 @@ button { cursor: pointer; }
     var fams = (a.groupes || []).map(function (k) { return C.REF.groupes[k]; }).filter(Boolean);
     var c = C.consoAliments(S.days, S.meta.mesAliments)[a.id], aligner = C.lignesAAligner(S.days, cible, S.meta.mesAliments);
     var gs = c ? Object.keys(c.grams).sort(function (x, y) { return c.grams[y] - c.grams[x] || Number(x) - Number(y); }).slice(0, 4) : [];
+    var mp = C.portionsPersoDe(S.meta.mesPortions, a.id);
+    var rouvrir = function () { if (d) d.close(); dialogueAliment(a0); };
     var source;
     if (m) {
       var depuis = m.origine.date ? ' le ' + C.frDate(m.origine.date, 'long').replace(/^\S+ /, '') : '';
@@ -4568,8 +4896,14 @@ button { cursor: pointer; }
       sp ? h('p', { class: 'note', id: 'al-energie', text: "Part de l'énergie : protéines " + sp.p + ' %, glucides ' + sp.g + ' %, lipides ' + sp.l + ' %' + (a.f == null ? ' (fibres inconnues)' : ', fibres ' + sp.f + ' %') + ' (4, 4, 9 et 2 kcal par gramme).' }) : null,
       por.length ? h('h3', { class: 'sous-titre', text: 'Portions usuelles' }) : null,
       por.length ? tableau(['Portion', 'Poids (g)', 'kcal'], por.map(function (p) { return { cells: [p.u, C.fmt1(p.g), C.fmtInt(C.computeValues(per, p.g).kcal)] }; }), 'etroit') : null,
-      por.length ? h('p', { class: 'note', text: 'Poids usuels estimés ; calories calculées à partir des valeurs pour 100 g.' + (a.portions || []).filter(function (x) { return x.avant; }).map(function (x) {
+      por.length ? h('p', { class: 'note', text: (a.src === 'ETIQUETTE' ? "Poids de l'étiquette ; en nombre, la quantité est déclarée." : 'Poids moyens ; en nombre, la quantité est estimée.') + ' Calories calculées à partir des valeurs pour 100 g.' + (a.portions || []).filter(function (x) { return x.avant; }).map(function (x) {
         return ' Poids revu : ' + x.u + ' = ' + C.fmt1(x.g) + ' g (' + C.fmt1(x.avant.g) + ' g auparavant).'; }).join('') }) : null,
+      h('h3', { class: 'sous-titre', text: 'Vos portions' }),
+      mp.length ? h('ul', { class: 'mes-portions', id: 'al-mes-portions' }, mp.map(function (p) {
+        return h('li', null, h('span', { text: typo(p.u + ' = ' + C.fmt1(p.g) + ' g, ' + kcal(C.computeValues(per, p.g).kcal)) }),
+          h('button', { type: 'button', class: 'lien', 'aria-label': 'Retirer la portion ' + p.u, onclick: function () { confirmerRetraitPortion(p, rouvrir); } }, 'Retirer'));
+      })) : h('p', { class: 'note', id: 'al-mes-portions-vide', text: "Pesez une fois votre portion habituelle (votre tasse, votre tranche de pain) : elle sera proposée à la saisie, avec une quantité déclarée." }),
+      h('div', { class: 'bloc-actions' }, h('button', { type: 'button', class: 'btn btn-petit', id: 'al-portion-ajout', onclick: function () { dialoguePortionPerso(a, rouvrir); } }, 'Ajouter une portion')),
       c || aligner.length ? h('h3', { class: 'sous-titre', text: 'Vos saisies' }) : null,
       c ? h('p', { id: 'al-saisies', text: 'Saisi ' + fois(c.n) + ', la dernière fois le ' + C.frDate(c.last, 'long').replace(/^\S+ /, '') + '.' }) : null,
       gs.length ? h('p', { class: 'note', id: 'al-quantites', text: 'Avec les valeurs actuelles : ' + gs.map(function (g) { return C.fmt1(Number(g)) + ' g = ' + kcal(C.computeValues(per, Number(g)).kcal); }).join(' ; ') + '.' }) : null,
@@ -4775,6 +5109,8 @@ button { cursor: pointer; }
       if (meta) S.meta = Object.assign(S.meta, meta);
       if (!Array.isArray(S.meta.favoris)) S.meta.favoris = [];
       if (!Array.isArray(S.meta.mesAliments)) S.meta.mesAliments = [];
+      if (!Array.isArray(S.meta.mesPortions)) S.meta.mesPortions = [];
+      if (!S.meta.dernieresUnites || typeof S.meta.dernieresUnites !== 'object') S.meta.dernieresUnites = {};
       if (!S.meta.createdAt) { S.meta.createdAt = now.iso; await Depot.putMeta(S.meta); }
     } catch (e) {
       S.storeKind = 'memoire';
