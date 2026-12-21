@@ -154,6 +154,9 @@ button { cursor: pointer; }
 .repas-outil { padding: 0 2px; font-size: 12.5px; }
 .raccourcis { display: grid; gap: 8px; padding: 2px 0 12px; }
 .raccourci-ligne { display: grid; grid-template-columns: 76px 1fr; align-items: start; gap: 8px; }
+.jeune { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 2px 0 12px; }
+.jeune .note { flex: 1 1 160px; }
+.repas.sans .repas-kcal { font-weight: 400; font-size: 13px; color: var(--encre-3); }
 .raccourci-nom { font-size: 12.5px; font-weight: 600; color: var(--encre-2); padding-top: 7px; }
 .raccourci-puces { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .raccourci-puces .lien { padding: 4px 2px; }
@@ -1160,9 +1163,9 @@ button { cursor: pointer; }
   function makeAct(x, nowIso) {
     return { id: x.id || newId('a'), label: clip(x.label, 60), min: rnd(x.min), met: r1(x.met), createdAt: nowIso, updatedAt: null, status: 'active' };
   }
-  function emptyDay(date) { return { date: date, entries: [], steps: null, stepsAt: null, acts: [], weight: null, weightAt: null, waist: null, waistAt: null, hip: null, hipAt: null, updatedAt: null }; }
+  function emptyDay(date) { return { date: date, entries: [], steps: null, stepsAt: null, acts: [], weight: null, weightAt: null, waist: null, waistAt: null, hip: null, hipAt: null, jeune: false, jeuneAt: null, updatedAt: null }; }
   function dayHasData(d) {
-    return !!d && ((d.entries && d.entries.length > 0) || d.steps != null || (d.acts && d.acts.length > 0) || d.weight != null || d.waist != null || d.hip != null);
+    return !!d && ((d.entries && d.entries.length > 0) || d.steps != null || (d.acts && d.acts.length > 0) || d.weight != null || d.waist != null || d.hip != null || d.jeune === true);
   }
 
   // --------------------------------------------- mensurations et indicateurs de corpulence
@@ -1312,7 +1315,7 @@ button { cursor: pointer; }
     for (var d = out.first.date; d < out.last.date; d = addDays(d, 1)) {
       var doc = getDay(days, d), t = totals(doc ? doc.entries : []);
       var en = dayEnergy(doc, t, profile, weightAt(wIdx || [], profile, d), d);
-      if (countsForBalance(t, en)) { n++; bal += en.balance; }
+      if (countsForBalance(t, en, estJeune(doc))) { n++; bal += en.balance; }
     }
     out.daysComplete = n;
     if (n) { out.balance = bal; out.kgTheo = rnd2(bal / ENERGIE.kcalParKg); }
@@ -1337,10 +1340,19 @@ button { cursor: pointer; }
     out.balance = rnd(tot.kcal - out.total);
     return out;
   }
-  // Une journée entre dans le bilan énergétique cumulé si les trois repas principaux
-  // sont saisis et si la dépense a pu être calculée.
-  function countsForBalance(tot, en) {
-    return en.ok && en.total > 0 && MAIN.every(function (k) { return tot.meals[k] && tot.meals[k].kcal > 0; });
+  // Jour de jeûne (marqué d'un appui dans le Journal) : le shour compte comme petit-déjeuner et l'iftar comme dîner,
+  // sans déjeuner ; la journée est complète dès que l'iftar est saisi, avec ou sans shour.
+  function estJeune(doc) { return !!doc && doc.jeune === true; }
+  function mainMeals(jeune) { return jeune ? ['diner'] : MAIN; }
+  function mealName(key, jeune) {
+    if (key === 'shour' || (jeune && key === 'petit-dejeuner')) return 'Shour';
+    if (key === 'iftar' || (jeune && key === 'diner')) return 'Iftar';
+    return MEAL_LABEL[key] || key;
+  }
+  // Une journée entre dans le bilan énergétique cumulé si ses repas principaux sont saisis (les trois repas,
+  // ou l'iftar un jour de jeûne) et si la dépense a pu être calculée.
+  function countsForBalance(tot, en, jeune) {
+    return en.ok && en.total > 0 && mainMeals(jeune).every(function (k) { return tot.meals[k] && tot.meals[k].kcal > 0; });
   }
 
   // ---------------------------------------------------------------- agrégats
@@ -1371,20 +1383,23 @@ button { cursor: pointer; }
     if (!(e > 0)) return null;
     return { p: 400 * t.p / e, g: 400 * t.g / e, l: 900 * t.l / e };
   }
-  function dayStatus(t, date, today) {
-    var missing = MEALS.filter(function (m) { return m.main && !t.meals[m.key]; }).map(function (m) { return m.label; });
-    if (date > today) return { state: 'futur', missing: [] };
-    if (date === today) return { state: 'en-cours', missing: missing };
-    if (!t.n) return { state: 'vide', missing: missing };
-    return { state: missing.length ? 'a-verifier' : 'complete', missing: missing };
+  function dayStatus(t, date, today, jeune) {
+    var j = !!jeune;
+    // Jour de jeûne : seul l'iftar (compté comme dîner) est attendu ; le shour reste facultatif.
+    var missing = j ? (t.meals.diner ? [] : ['Iftar']) : MEALS.filter(function (m) { return m.main && !t.meals[m.key]; }).map(function (m) { return m.label; });
+    if (date > today) return { state: 'futur', missing: [], jeune: j };
+    if (date === today) return { state: 'en-cours', missing: missing, jeune: j };
+    if (!t.n) return { state: 'vide', missing: missing, jeune: j };
+    return { state: missing.length ? 'a-verifier' : 'complete', missing: missing, jeune: j };
   }
   function statusText(st, n) {
-    if (st.state === 'vide') return 'aucun repas saisi';
+    if (st.state === 'vide') return st.jeune ? 'jour de jeûne, aucun repas saisi' : 'aucun repas saisi';
     if (st.state === 'futur') return 'à venir';
-    if (st.state === 'complete') return 'trois repas principaux saisis';
+    if (st.state === 'complete') return st.jeune ? 'jour de jeûne, iftar saisi' : 'trois repas principaux saisis';
     var m = st.missing.map(function (x) { return x.toLowerCase(); });
     var txt = m.length ? m.join(', ') + (m.length > 1 ? ' non enregistrés' : ' non enregistré') : '';
-    if (st.state === 'en-cours') return m.length === 3 && n === 0 ? 'journée en cours, aucun repas saisi' : m.length ? 'journée en cours (' + txt + ')' : 'journée en cours';
+    var jour = st.jeune ? 'jour de jeûne' : 'journée';
+    if (st.state === 'en-cours') return !n ? jour + ' en cours, aucun repas saisi' : m.length ? jour + ' en cours (' + txt + ')' : jour + ' en cours';
     return 'à vérifier : ' + txt;
   }
   function getDay(days, d) { return days && (typeof days.get === 'function' ? days.get(d) : days[d]); }
@@ -1399,19 +1414,26 @@ button { cursor: pointer; }
       energy: { ok: false, reason: null, days: 0, balance: null, kgTheo: null, avgTotal: null, stepsDays: 0, stepsTotal: 0, avgSteps: null, weightFirst: null, weightLast: null, trend: null }
     };
     var sum = { kcal: 0, p: 0, g: 0, l: 0, f: 0 }, sumC = 0, foods = {}, times = {}, all = [], bal = 0, expSum = 0, expDays = 0, anyOk = false, reason = null;
+    var jn = { n: 0, dates: [], withData: 0, kcal: 0, ordWithData: 0, ordKcal: 0, shour: { days: 0, kcal: 0 }, iftar: { days: 0, kcal: 0 }, sansShour: 0 }; // jours de jeûne
     for (var i = 0; i < 7; i++) {
       var d = addDays(ws, i), doc = getDay(days, d), entries = (doc && doc.entries) || [];
-      var t = totals(entries), st = dayStatus(t, d, today);
+      var jeune = estJeune(doc), t = totals(entries), st = dayStatus(t, d, today, jeune);
       var en = dayEnergy(doc, t, profile, weightAt(wIndex, profile, d), d);
-      var row = { date: d, tot: t, status: st, energy: en, weight: doc && numOk(doc.weight, 30, 300) ? doc.weight : null, counts: false };
+      var row = { date: d, tot: t, status: st, energy: en, weight: doc && numOk(doc.weight, 30, 300) ? doc.weight : null, counts: false, jeune: jeune };
       out.days.push(row);
       if (en.ok) anyOk = true; else if (!reason) reason = en.reason;
       if (en.steps != null) { out.energy.stepsDays++; out.energy.stepsTotal += en.steps; }
       if (row.weight != null) { if (out.energy.weightFirst == null) out.energy.weightFirst = { date: d, kg: row.weight }; out.energy.weightLast = { date: d, kg: row.weight }; }
       if (en.ok && d <= today && (t.n || en.steps != null || en.nActs)) { expSum += en.total; expDays++; }
-      if (countsForBalance(t, en)) { row.counts = true; out.energy.days++; bal += en.balance; }
+      if (countsForBalance(t, en, jeune)) { row.counts = true; out.energy.days++; bal += en.balance; }
+      if (jeune && d <= today) { jn.n++; jn.dates.push(d); }
       if (!t.n) { if (st.state === 'vide') out.toCheck.push(row); continue; }
       out.withData++;
+      if (jeune) {
+        jn.withData++; jn.kcal += t.kcal;
+        if (t.meals['petit-dejeuner']) { jn.shour.days++; jn.shour.kcal += t.meals['petit-dejeuner'].kcal; } else if (t.meals.diner) jn.sansShour++;
+        if (t.meals.diner) { jn.iftar.days++; jn.iftar.kcal += t.meals.diner.kcal; }
+      } else { jn.ordWithData++; jn.ordKcal += t.kcal; }
       ['kcal', 'p', 'g', 'l', 'f'].forEach(function (k) { sum[k] += t[k]; });
       if (st.state === 'complete') { out.complete++; sumC += t.kcal; } else if (st.state === 'a-verifier') out.toCheck.push(row);
       if (!out.max || t.kcal > out.max.tot.kcal) out.max = row;
@@ -1426,7 +1448,8 @@ button { cursor: pointer; }
         var k = norm(e.food);
         var fd = foods[k] || (foods[k] = { nom: e.food, jours: {}, fois: 0, kcal: 0 });
         fd.jours[d] = 1; fd.fois++; fd.kcal += e.kcal;
-        if (e.time) (times[e.meal] || (times[e.meal] = [])).push(minutes(e.time));
+        var tk = jeune && e.meal === 'petit-dejeuner' ? 'shour' : jeune && e.meal === 'diner' ? 'iftar' : e.meal;
+        if (e.time) (times[tk] || (times[tk] = [])).push(minutes(e.time));
       });
     }
     out.energy.ok = anyOk; out.energy.reason = anyOk ? null : reason;
@@ -1447,9 +1470,10 @@ button { cursor: pointer; }
       out.habits.minDays = minDays;
       out.habits.foods = list.filter(function (f) { return f.jours >= minDays; })
         .sort(function (a, b) { return b.jours - a.jours || b.fois - a.fois || (a.nom < b.nom ? -1 : 1); }).slice(0, 8);
-      MEALS.forEach(function (m) {
-        var arr = times[m.key];
-        if (arr && arr.length >= 3) out.habits.times.push({ meal: m.key, time: fromMinutes(median(arr)), n: arr.length });
+      // Heures du shour et de l'iftar (jours de jeûne) à part : elles ne se mêlent pas à celles des autres jours.
+      MEALS.map(function (m) { return m.key; }).concat(['shour', 'iftar']).forEach(function (k) {
+        var arr = times[k];
+        if (arr && arr.length >= 3) out.habits.times.push({ meal: k, time: fromMinutes(median(arr)), n: arr.length });
       });
       if (out.withData >= 3) {
         out.days.forEach(function (r) {
@@ -1461,6 +1485,12 @@ button { cursor: pointer; }
       out.groups = totals(all).groups;
       out.distinctFoods = list.length;
     }
+    out.jeune = {
+      n: jn.n, dates: jn.dates, withData: jn.withData, avg: jn.withData ? jn.kcal / jn.withData : null,
+      ordWithData: jn.ordWithData, avgOrd: jn.ordWithData ? jn.ordKcal / jn.ordWithData : null, sansShour: jn.sansShour,
+      shour: jn.shour.days ? { days: jn.shour.days, avg: jn.shour.kcal / jn.shour.days } : null,
+      iftar: jn.iftar.days ? { days: jn.iftar.days, avg: jn.iftar.kcal / jn.iftar.days } : null
+    };
     return out;
   }
   function findDuplicates(entries, cand) {
@@ -1548,17 +1578,18 @@ button { cursor: pointer; }
   }
   // Repas du jour d'avant, absents du jour affiché : suggestions « reprendre ». Repas principaux d'abord.
   function copySuggestions(days, date, max) {
-    var prev = getDay(days, addDays(date, -1)), cur = getDay(days, date);
+    var prev = getDay(days, addDays(date, -1)), cur = getDay(days, date), jeune = estJeune(cur);
     var tPrev = totals(prev ? prev.entries : []), tCur = totals(cur ? cur.entries : []);
     return MEALS.slice().sort(function (a, b) { return (b.main ? 1 : 0) - (a.main ? 1 : 0); })
-      .filter(function (m) { return tPrev.meals[m.key] && !tCur.meals[m.key]; })
+      .filter(function (m) { return tPrev.meals[m.key] && !tCur.meals[m.key] && !(jeune && (m.key === 'dejeuner' || m.key === 'gouter')); })
       .slice(0, max || 3)
       .map(function (m) { return { meal: m.key, from: addDays(date, -1), kcal: tPrev.meals[m.key].kcal, n: tPrev.meals[m.key].n }; });
   }
 
   // ----------------------------------------------- dialogue avec Claude (IA)
-  function inferMeal(time) {
+  function inferMeal(time, jeune) {
     var m = isTime(time) ? minutes(time) : 720;
+    if (jeune) return m < 720 ? 'petit-dejeuner' : 'diner'; // jour de jeûne : le shour avant midi, l'iftar ensuite
     if (m >= 240 && m < 630) return 'petit-dejeuner';
     if (m >= 690 && m < 900) return 'dejeuner';
     if (m >= 900 && m < 1110) return 'gouter';
@@ -1591,6 +1622,7 @@ button { cursor: pointer; }
       "   b. Sinon \"ref\": null et fournis \"pour100\" : kcal, p (protéines), g (glucides hors fibres), l (lipides), f (fibres, ou null si inconnues), en grammes pour 100 g de l'aliment tel que consommé, mode de cuisson compris, d'après la table Ciqual de l'Anses (version 2025) en priorité, sinon la table USDA. Indique \"incertitude\" (faible, moyenne ou élevée) et \"groupes\".",
       "   c. Plat composé : s'il figure dans la TABLE, utilise cette ligne. Si la personne détaille les composants avec leurs quantités (« 200 g de couscous et 150 g de poulet »), enregistre chaque composant séparément.",
       "4. Repas : petit-dejeuner, dejeuner, gouter, diner ou collation. S'il n'est pas précisé, déduis-le de l'heure actuelle (avant 10 h 30 petit-dejeuner, 11 h 30 à 15 h dejeuner, 15 h à 18 h 30 gouter, 18 h 30 à 23 h diner, sinon collation) et mets \"repas_deduit\": true.",
+      "   Jour de jeûne (date listée dans JOURS DE JEÛNE MARQUÉS) : le shour (سحور) est le petit-dejeuner et l'iftar (إفطار, la rupture du jeûne, « ftour » en derja) est le diner ; il n'y a ni dejeuner ni gouter. Sans précision, avant midi c'est le petit-dejeuner, à partir de midi le diner, avec \"repas_deduit\": true. Un jour ordinaire, « ftour » désigne en derja le petit-déjeuner ; mais un « ftour » ou un « iftar » annoncé le soir, après 15 h, est une rupture de jeûne : range-le en diner et rappelle dans \"remarques\" qu'un appui sur « Je jeûne aujourd'hui », dans le Journal, marque la journée.",
       "5. Date : aujourd'hui par défaut. « hier », « avant-hier », « lundi » : calcule la date. Jamais de date future.",
       "6. Heure : seulement si la personne la donne (« à 8 h », « vers midi et demi »), sinon null.",
       "7. Corrections et annulations : uniquement sur demande explicite, en visant une ligne du JOURNAL par son identifiant. Si plusieurs lignes peuvent correspondre, ne change rien et pose la question dans \"precisions\".",
@@ -1627,6 +1659,7 @@ button { cursor: pointer; }
       "2. La dépense, le bilan et les kilogrammes théoriques sont des estimations : présente-les comme telles, jamais comme des mesures.",
       "3. Ne fixe aucun objectif de calories ni de poids, ne propose pas de rythme de perte, n'encourage aucune restriction, ne juge ni les quantités ni le poids, ne donne pas d'avis médical.",
       "4. Signale les données manquantes ou à vérifier : journées incomplètes, pas non saisis, pesées ou mesures absentes, valeurs estimées.",
+      "   Un jour de jeûne compte le shour comme petit-déjeuner et l'iftar comme dîner, sans déjeuner : il est complet dès que l'iftar est saisi ; n'y signale pas de déjeuner manquant. Présente les jours de jeûne de façon factuelle, sans les juger ni les encourager.",
       "5. Écris en français, en vouvoyant, avec des phrases courtes, un ton factuel et bienveillant. Si la fiche contient peu de données, dis-le et reste bref.",
       "",
       "SECTIONS, dans cet ordre, en omettant celles qui n'ont rien à dire : « En bref » (2 ou 3 points), « Alimentation », « Activité et dépense », « Poids et mesures », « Régularité des saisies », « À noter la semaine prochaine » (ce qu'il serait utile de saisir, de peser ou de mesurer ; aucune consigne alimentaire). 2 à 5 points par section, 220 caractères au plus par point.",
@@ -1693,9 +1726,12 @@ button { cursor: pointer; }
   }
   function buildContext(o) {
     var lines = journalLines(o.days, o.now.date, 3), doc = getDay(o.days, o.now.date), mes = mesAlimentsLines(o.perso), por = mesPortionsLines(o.mesPortions);
+    var jeunes = [2, 1, 0].map(function (i) { return addDays(o.now.date, -i); }).filter(function (d) { return estJeune(getDay(o.days, d)); })
+      .map(function (d) { return d + (d === o.now.date ? " (aujourd'hui)" : ''); });
     return [
       'DATE ET HEURE ACTUELLES (Tunisie) : ' + frDate(o.now.date, 'long') + ' (' + o.now.date + '), ' + o.now.time,
       "PAS DÉJÀ SAISIS AUJOURD'HUI : " + (doc && doc.steps != null ? doc.steps : 'aucun'),
+      'JOURS DE JEÛNE MARQUÉS (trois derniers jours) : ' + (jeunes.length ? jeunes.join(', ') : 'aucun'),
       'MES ALIMENTS (identifiant | aliment) : aliments hors table déjà saisis par la personne, avec des valeurs fixées',
       mes.length ? mes.join('\n') : '(aucun)',
       "MES PORTIONS (identifiant de l'aliment | portion = poids) : portions de la personne, pesées ou mesurées par elle",
@@ -1739,7 +1775,10 @@ button { cursor: pointer; }
       if (date > ctx.today) { out.rejected.push({ nom: nom, reason: 'date dans le futur (' + frDate(date) + ')' }); return; }
       var grams = toNum(a.grammes);
       if (!numOk(grams, 0.1, 5000)) { out.asks.push('Quelle quantité pour « ' + nom + ' » (en grammes ou en portions) ?'); return; }
-      var meal = MEAL_LABEL[a.repas] ? a.repas : (topMeal || inferMeal(ctx.time));
+      var jeuneJour = Array.isArray(ctx.jeunes) && ctx.jeunes.indexOf(date) >= 0;
+      var meal = MEAL_LABEL[a.repas] ? a.repas : (topMeal || inferMeal(ctx.time, jeuneJour));
+      // Jour de jeûne : un repas déduit de l'heure n'est ni un déjeuner ni un goûter (l'iftar compte comme dîner).
+      if (jeuneJour && inferred && (meal === 'dejeuner' || meal === 'gouter')) meal = 'diner';
       var time = isTime(a.heure) ? a.heure : topTime;
       var connu = resoudreAliment(a.ref, nom, idx);
       var per100, src, unc, groups, refId, note = clip(str(a.hypothese), 240);
@@ -1910,7 +1949,7 @@ button { cursor: pointer; }
   function buildBackup(days, profile, nowIso, favoris, mesAliments, mesPortions) {
     var list = days.filter(dayHasData).sort(function (a, b) { return a.date < b.date ? -1 : 1; }).map(function (d) {
       return { date: d.date, entries: d.entries || [], steps: d.steps == null ? null : d.steps, stepsAt: d.stepsAt || null, acts: d.acts || [], weight: d.weight == null ? null : d.weight, weightAt: d.weightAt || null,
-        waist: d.waist == null ? null : d.waist, waistAt: d.waistAt || null, hip: d.hip == null ? null : d.hip, hipAt: d.hipAt || null };
+        waist: d.waist == null ? null : d.waist, waistAt: d.waistAt || null, hip: d.hip == null ? null : d.hip, hipAt: d.hipAt || null, jeune: d.jeune === true, jeuneAt: d.jeuneAt || null };
     });
     return { format: FORMAT, version: 1, exporteLe: nowIso, fuseau: TZ, lignes: countEntries(list), profil: profile || null, favoris: (favoris || []).slice(), mesAliments: (mesAliments || []).slice(), mesPortions: (mesPortions || []).slice(), jours: list };
   }
@@ -2008,6 +2047,7 @@ button { cursor: pointer; }
       if (numOk(toNum(j.weight), 30, 300)) { d.weight = r1(toNum(j.weight)); d.weightAt = str(j.weightAt) || null; }
       if (mesureOk(toNum(j.waist), 'taille')) { d.waist = r1(toNum(j.waist)); d.waistAt = str(j.waistAt) || null; }
       if (mesureOk(toNum(j.hip), 'hanches')) { d.hip = r1(toNum(j.hip)); d.hipAt = str(j.hipAt) || null; }
+      if (typeof j.jeune === 'boolean') { d.jeune = j.jeune; d.jeuneAt = str(j.jeuneAt) || null; }
       if (dayHasData(d)) days.push(d);
     });
     var favoris = [], seenF = {};
@@ -2055,6 +2095,7 @@ button { cursor: pointer; }
       if (j.weight != null && (cur.weight == null || (j.weightAt || '') > (cur.weightAt || ''))) { if (cur.weight !== j.weight) { next.weight = j.weight; next.weightAt = j.weightAt; touched = true; plan.extras++; } }
       if (j.waist != null && (cur.waist == null || (j.waistAt || '') > (cur.waistAt || ''))) { if (cur.waist !== j.waist) { next.waist = j.waist; next.waistAt = j.waistAt; touched = true; plan.extras++; } }
       if (j.hip != null && (cur.hip == null || (j.hipAt || '') > (cur.hipAt || ''))) { if (cur.hip !== j.hip) { next.hip = j.hip; next.hipAt = j.hipAt; touched = true; plan.extras++; } }
+      if (typeof j.jeune === 'boolean' && j.jeuneAt && j.jeuneAt > (cur.jeuneAt || '') && j.jeune !== (cur.jeune === true)) { next.jeune = j.jeune; next.jeuneAt = j.jeuneAt; touched = true; plan.extras++; }
       if (touched) plan.writes.push(next);
     });
     return plan;
@@ -2064,7 +2105,7 @@ button { cursor: pointer; }
   function flatRows(days) {
     var rows = [];
     days.slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; }).forEach(function (d) {
-      sortEntries(d.entries).forEach(function (e) { rows.push({ date: d.date, e: e }); });
+      sortEntries(d.entries).forEach(function (e) { rows.push({ date: d.date, e: e, jeune: d.jeune === true }); });
     });
     return rows;
   }
@@ -2076,13 +2117,13 @@ button { cursor: pointer; }
   }
   function buildCsv(days) {
     var head = ['Date', 'Heure', 'Repas', 'Aliment', 'Quantité (g)', 'Calories (kcal)', 'Protéines (g)', 'Glucides (g)', 'Lipides (g)', 'Fibres (g)',
-      "Quantité d'origine", 'Quantité déclarée ou estimée', 'Source des valeurs', 'Incertitude', 'Hypothèses', 'Statut', 'Identifiant', 'Enregistré le', 'Origine de la saisie'];
+      "Quantité d'origine", 'Quantité déclarée ou estimée', 'Source des valeurs', 'Incertitude', 'Hypothèses', 'Statut', 'Identifiant', 'Enregistré le', 'Origine de la saisie', 'Jour de jeûne'];
     var lines = [head.map(csvCell).join(';')];
     flatRows(days).forEach(function (r) {
       var e = r.e;
       lines.push([frDate(r.date), e.time || '', MEAL_LABEL[e.meal], e.food, e.grams, e.kcal, e.p, e.g, e.l, e.f,
         e.qtyText, e.qdec ? 'déclarée' : 'estimée', SRC_LABEL[e.src] || e.src, e.unc, e.note,
-        e.status === 'annulee' ? 'annulée' : 'active', e.id, stampTunis(e.createdAt), e.orig || ''].map(csvCell).join(';'));
+        e.status === 'annulee' ? 'annulée' : 'active', e.id, stampTunis(e.createdAt), e.orig || '', r.jeune ? 'oui' : ''].map(csvCell).join(';'));
     });
     return '﻿' + lines.join('\r\n') + '\r\n';
   }
@@ -2099,24 +2140,24 @@ button { cursor: pointer; }
 
     // 1. Aliments : une ligne par aliment consommé.
     var s1 = [['Date', 'Heure', 'Repas', 'Aliment', 'Quantité (g)', 'Calories (kcal)', 'Protéines (g)', 'Glucides (g)', 'Lipides (g)', 'Fibres (g)',
-      "Quantité d'origine", 'Quantité déclarée ou estimée', 'Source des valeurs', 'Incertitude', 'Hypothèses', 'Identifiant', 'Enregistré le (heure de Tunis)', 'Origine de la saisie'].map(H)];
+      "Quantité d'origine", 'Quantité déclarée ou estimée', 'Source des valeurs', 'Incertitude', 'Hypothèses', 'Identifiant', 'Enregistré le (heure de Tunis)', 'Origine de la saisie', 'Jour de jeûne'].map(H)];
     active.forEach(function (r) {
       var e = r.e;
       s1.push([{ v: excelSerial(r.date), s: 'd' }, e.time ? { v: excelTime(e.time), s: 't' } : null, { v: MEAL_LABEL[e.meal] }, { v: e.food },
         { v: e.grams, s: 'n1' }, { v: e.kcal, s: 'n1' }, { v: e.p, s: 'n1' }, { v: e.g, s: 'n1' }, { v: e.l, s: 'n1' }, e.f == null ? null : { v: e.f, s: 'n1' },
         e.qtyText ? { v: e.qtyText } : null, { v: e.qdec ? 'déclarée' : 'estimée' }, { v: SRC_LABEL[e.src] || e.src }, { v: e.unc },
-        e.note ? { v: e.note, s: 'w' } : null, { v: e.id }, { v: stampTunis(e.createdAt) }, e.orig ? { v: e.orig } : null]);
+        e.note ? { v: e.note, s: 'w' } : null, { v: e.id }, { v: stampTunis(e.createdAt) }, e.orig ? { v: e.orig } : null, r.jeune ? { v: 'oui' } : null]);
     });
 
     // 2. Historique quotidien : un jour par ligne, du premier au dernier jour renseigné.
     var s2 = [['Date', 'Calories (kcal)', 'Protéines (g)', 'Glucides (g)', 'Lipides (g)', 'Fibres (g)', 'Repas enregistrés', 'Aliments enregistrés']
       .concat(MEALS.map(function (m) { return m.label + ' (kcal)'; }))
       .concat(['Pas', 'Distance (km)', 'Poids utilisé (kg)', 'Métabolisme de base (kcal)', 'Digestion (kcal)', 'Marche (kcal)', 'Autres activités (kcal)',
-        'Dépense totale (kcal)', 'Bilan (kcal)', 'Pesée du jour (kg)', 'Tendance du poids (kg)', 'Date de la dernière pesée', 'État de la saisie', 'IMC (tendance du poids)']).map(H)];
+        'Dépense totale (kcal)', 'Bilan (kcal)', 'Pesée du jour (kg)', 'Tendance du poids (kg)', 'Date de la dernière pesée', 'État de la saisie', 'IMC (tendance du poids)', 'Jour de jeûne']).map(H)];
     var dayRows = [];
     if (first) {
       for (var d = first, i = 0; d <= last; d = addDays(d, 1), i++) {
-        var doc = map[d], t = totals(doc ? doc.entries : []), st = dayStatus(t, d, today), r = i + 2;
+        var doc = map[d], t = totals(doc ? doc.entries : []), st = dayStatus(t, d, today, estJeune(doc)), r = i + 2;
         var kg = weightAt(wIdx, profile, d), en = dayEnergy(doc, t, profile, kg, d);
         var sum = function (col) { return 'SUMIFS(Aliments!$' + col + ':$' + col + ',Aliments!$A:$A,$A' + r + ')'; };
         var row = [{ v: excelSerial(d), s: 'd' }, { f: sum('F'), v: t.kcal, s: 'n1' }, { f: sum('G'), v: t.p, s: 'n1' }, { f: sum('H'), v: t.g, s: 'n1' },
@@ -2145,6 +2186,7 @@ button { cursor: pointer; }
         // IMC : tendance du poids (sinon poids de départ du profil) divisée par le carré de la taille.
         var pj = poidsImc(tSerie, profile, d), ij = indicateurs(profile, d, pj ? pj.kg : null, null, null), T2 = '((' + P + '$B$4/100)*(' + P + '$B$4/100))';
         row.push({ f: 'IF(OR(' + P + '$B$2="",' + P + '$B$3="",' + P + '$B$4=""),"",IF(OR(YEAR($A' + r + ')-' + P + '$B$3<18,YEAR($A' + r + ')-' + P + '$B$3>100),"",IF($X' + r + '="",IF(' + P + '$B$5="","",ROUND(' + P + '$B$5/' + T2 + ',1)),ROUND($X' + r + '/' + T2 + ',1))))', v: ij.imc == null ? '' : ij.imc, s: 'n1' });
+        row.push(estJeune(doc) ? { v: 'oui' } : null);
         s2.push(row);
         dayRows.push({ date: d, tot: t, status: st, energy: en });
       }
@@ -2154,7 +2196,7 @@ button { cursor: pointer; }
     var s3 = [['Semaine', 'Du', 'Au', 'Apports, total (kcal)', 'Jours avec repas saisis', 'Apports, moyenne par jour saisi (kcal)', 'Protéines, moyenne (g)', 'Glucides, moyenne (g)', 'Lipides, moyenne (g)', 'Fibres, moyenne (g)',
       'Jour le plus élevé', 'kcal', 'Jour le plus faible', 'kcal'].concat(MEALS.map(function (m) { return m.label + ' (kcal)'; }))
       .concat(['Pas, moyenne des jours renseignés', 'Journées complètes prises en compte', 'Bilan cumulé sur ces journées (kcal)', 'Variation de poids théorique (kg)',
-        'Pesées dans la semaine', 'Tendance du poids en fin de semaine (kg)', 'Journées à vérifier']).map(H)];
+        'Pesées dans la semaine', 'Tendance du poids en fin de semaine (kg)', 'Journées à vérifier', 'Jours de jeûne']).map(H)];
     if (first) {
       var w = 0;
       for (var ws = weekStart(first); ws <= last; ws = addDays(ws, 7), w++) {
@@ -2163,6 +2205,8 @@ button { cursor: pointer; }
         var rng = function (col) { return 'SUMIFS(' + Q + '$' + col + ':$' + col + ',' + cond + ')'; };
         var avgF = function (col) { return 'IF($E' + rr + '>0,' + rng(col) + '/$E' + rr + ',"")'; };
         var full = cond + ',' + Q + '$I:$I,">0",' + Q + '$J:$J,">0",' + Q + '$L:$L,">0",' + Q + '$U:$U,">0"';
+        // Jours de jeûne (« oui » en colonne AB) : l'iftar, compté comme dîner, suffit.
+        var fullO = full + ',' + Q + '$AB:$AB,"<>oui"', fullJ = cond + ',' + Q + '$L:$L,">0",' + Q + '$U:$U,">0",' + Q + '$AB:$AB,"oui"';
         var av = rep.avg, eg = rep.energy;
         var line = [{ v: iw.year + '-S' + pad(iw.week) }, { v: excelSerial(ws), s: 'd' }, { v: excelSerial(addDays(ws, 6)), s: 'd' },
           { f: rng('B'), v: rep.total ? rep.total.kcal : 0, s: 'n1' },
@@ -2173,8 +2217,8 @@ button { cursor: pointer; }
           rep.min ? { v: excelSerial(rep.min.date), s: 'd' } : null, rep.min ? { v: rep.min.tot.kcal, s: 'n1' } : null];
         MEALS.forEach(function (m, mi) { line.push({ f: rng('IJKLM'.charAt(mi)), v: rep.byMeal[m.key] ? rep.byMeal[m.key].kcal : 0, s: 'n1' }); });
         line.push({ f: 'IFERROR(ROUND(AVERAGEIFS(' + Q + '$N:$N,' + cond + '),0),"")', v: eg.avgSteps == null ? '' : eg.avgSteps, s: 'i' });
-        line.push({ f: 'COUNTIFS(' + full + ')', v: eg.days, s: 'i' });
-        line.push({ f: 'IF($U' + rr + '>0,SUMIFS(' + Q + '$V:$V,' + full + '),"")', v: eg.days ? eg.balance : '', s: 'i' });
+        line.push({ f: 'COUNTIFS(' + fullO + ')+COUNTIFS(' + fullJ + ')', v: eg.days, s: 'i' });
+        line.push({ f: 'IF($U' + rr + '>0,SUMIFS(' + Q + '$V:$V,' + fullO + ')+SUMIFS(' + Q + '$V:$V,' + fullJ + '),"")', v: eg.days ? eg.balance : '', s: 'i' });
         line.push({ f: 'IF($U' + rr + '>0,ROUND($V' + rr + '/' + P + '$B$9,2),"")', v: eg.days ? eg.kgTheo : '', s: 'n2' });
         var wEnd = addDays(ws, 6) < last ? addDays(ws, 6) : last, twe = trendAt(tSerie, wEnd);
         line.push({ f: 'COUNTIFS(' + cond + ',' + Q + '$W:$W,">0")', v: rep.days.filter(function (x) { return x.weight != null; }).length, s: 'i' });
@@ -2182,6 +2226,7 @@ button { cursor: pointer; }
         var check = rep.days.filter(function (x) { return x.date >= first && x.date <= last && (x.status.state === 'vide' || x.status.state === 'a-verifier'); })
           .map(function (x) { return frDate(x.date, 'moyen') + ' (' + statusText(x.status, x.tot.n).replace('à vérifier : ', '') + ')'; });
         line.push(check.length ? { v: check.join(' ; '), s: 'w' } : null);
+        line.push({ f: 'COUNTIFS(' + cond + ',' + Q + '$AB:$AB,"oui")', v: rep.jeune ? rep.jeune.n : 0, s: 'i' });
         s3.push(line);
       }
     }
@@ -2244,7 +2289,8 @@ button { cursor: pointer; }
       [{ v: 'Tour de taille / taille' }, { v: 'NICE' }, { v: '0,4 à 0,49 : pas de risque accru ; 0,5 à 0,59 : risque accru ; 0,6 ou plus : risque encore plus élevé', s: 'w' }],
       [{ v: 'Tour de taille / tour de hanches' }, { v: 'OMS' }, { v: 'Risque métabolique accru à partir de 0,90 (homme) ou 0,85 (femme)', s: 'w' }],
       [{ v: 'Masse grasse estimée' }, { v: 'RFM' }, { v: '64 - 20 x taille / tour de taille, + 12 pour une femme (Woolcott et Bergman, 2018)', s: 'w' }],
-      [{ v: "Lecture d'ensemble" }, { v: 'Commission du Lancet, 2025' }, { v: "Excès de masse grasse si IMC > 40, ou deux indicateurs au-dessus du seuil, ou IMC de 30 ou plus et un indicateur. Seuils : tour de taille 102 cm (homme) ou 88 cm (femme) ; tour de taille / taille 0,5 ; taille / hanches 0,90 ou 0,85", s: 'w' }]];
+      [{ v: "Lecture d'ensemble" }, { v: 'Commission du Lancet, 2025' }, { v: "Excès de masse grasse si IMC > 40, ou deux indicateurs au-dessus du seuil, ou IMC de 30 ou plus et un indicateur. Seuils : tour de taille 102 cm (homme) ou 88 cm (femme) ; tour de taille / taille 0,5 ; taille / hanches 0,90 ou 0,85", s: 'w' }],
+      [{ v: 'Jour de jeûne' }, { v: 'Shour et iftar' }, { v: "Marqué d'un appui dans le Journal : le shour compte comme petit-déjeuner et l'iftar comme dîner, sans déjeuner ; la journée est complète dès que l'iftar est saisi, avec ou sans shour", s: 'w' }]];
 
     // 6. Table de référence.
     var s6 = [['Aliment', 'Calories (kcal/100 g)', 'Protéines (g)', 'Glucides (g)', 'Lipides (g)', 'Fibres (g)', 'Portions usuelles', 'Source', 'Référence dans la source', 'Incertitude', 'Remarque', 'Identifiant'].map(H)];
@@ -2265,9 +2311,9 @@ button { cursor: pointer; }
     });
 
     var sheets = [
-      { name: 'Aliments', widths: [12, 8, 15, 30, 12, 14, 13, 12, 11, 10, 18, 16, 20, 12, 44, 18, 20, 34], rows: s1, freeze: true, filter: true },
-      { name: 'Historique quotidien', widths: [12, 13, 12, 12, 11, 10, 11, 11, 14, 12, 11, 11, 12, 9, 11, 11, 13, 11, 11, 13, 13, 11, 11, 13, 13, 40, 12], rows: s2, freeze: true },
-      { name: 'Synthèse hebdomadaire', widths: [11, 12, 12, 13, 11, 16, 13, 13, 13, 12, 13, 9, 13, 9, 14, 12, 11, 11, 12, 14, 14, 16, 16, 11, 16, 60], rows: s3, freeze: true },
+      { name: 'Aliments', widths: [12, 8, 15, 30, 12, 14, 13, 12, 11, 10, 18, 16, 20, 12, 44, 18, 20, 34, 12], rows: s1, freeze: true, filter: true },
+      { name: 'Historique quotidien', widths: [12, 13, 12, 12, 11, 10, 11, 11, 14, 12, 11, 11, 12, 9, 11, 11, 13, 11, 11, 13, 13, 11, 11, 13, 13, 40, 12, 12], rows: s2, freeze: true },
+      { name: 'Synthèse hebdomadaire', widths: [11, 12, 12, 13, 11, 16, 13, 13, 13, 12, 13, 9, 13, 9, 14, 12, 11, 11, 12, 14, 14, 16, 16, 11, 16, 60, 12], rows: s3, freeze: true },
       { name: 'Activités', widths: [12, 32, 12, 14, 14, 16, 18, 22], rows: s4, freeze: true },
       { name: 'Mesures', widths: [12, 12, 12, 9, 11, 13, 8, 20, 22, 12, 24, 14, 20, 14, 18, 62], rows: s8, freeze: true },
       { name: 'Profil', widths: [44, 18, 60], rows: s5, freeze: true },
@@ -2332,7 +2378,7 @@ button { cursor: pointer; }
     arrondi: arrondi, mesureOk: mesureOk, mesuresIndex: mesuresIndex, mesureAt: mesureAt, hancheAt: hancheAt, poidsImc: poidsImc, classeImc: classeImc,
     indicateurs: indicateurs, lectureEstExces: lectureEstExces, mesuresDuTexte: mesuresDuTexte,
     dayEnergy: dayEnergy, countsForBalance: countsForBalance,
-    totals: totals, shares: shares, dayStatus: dayStatus, statusText: statusText, weekReport: weekReport,
+    totals: totals, shares: shares, dayStatus: dayStatus, statusText: statusText, weekReport: weekReport, estJeune: estJeune, mealName: mealName,
     findDuplicates: findDuplicates, sortEntries: sortEntries, splitFoodQty: splitFoodQty, listRef: listRef, energySplit: energySplit,
     itemFromEntry: itemFromEntry, mealItems: mealItems, itemsTotal: itemsTotal, makeFavorite: makeFavorite, applyChoices: applyChoices, instantiate: instantiate,
     activeFavorites: activeFavorites, favoriteByName: favoriteByName, copySuggestions: copySuggestions,
@@ -2806,7 +2852,7 @@ button { cursor: pointer; }
   function dayInfo(date) {
     var doc = S.days.get(date), tot = C.totals(doc ? doc.entries : []);
     var kg = C.weightAt(S.wIdx, S.meta.profile, date);
-    return { date: date, doc: doc, tot: tot, kg: kg, en: C.dayEnergy(doc, tot, S.meta.profile, kg, date), st: C.dayStatus(tot, date, S.today) };
+    return { date: date, doc: doc, tot: tot, kg: kg, en: C.dayEnergy(doc, tot, S.meta.profile, kg, date), st: C.dayStatus(tot, date, S.today, C.estJeune(doc)) };
   }
   async function addEntries(list) { // list : [{ date, data }]
     var byDate = {}, made = [], now = new Date().toISOString();
@@ -2946,7 +2992,7 @@ button { cursor: pointer; }
         .concat([{ role: 'user', content: C.buildContext({ days: S.days, now: now, text: text, perso: S.meta.mesAliments, mesPortions: S.meta.mesPortions }) }]);
       var resp = await demanderJson(input, opts);
       S.turns.push({ role: 'user', content: text }, { role: 'assistant', content: JSON.stringify(resp).slice(0, 3000) });
-      await appliquer(C.interpret(resp, { today: now.date, time: now.time, entries: recentEntries(now.date), perso: S.meta.mesAliments, mesPortions: S.meta.mesPortions, nowIso: new Date().toISOString() }));
+      await appliquer(C.interpret(resp, { today: now.date, time: now.time, entries: recentEntries(now.date), perso: S.meta.mesAliments, mesPortions: S.meta.mesPortions, nowIso: new Date().toISOString(), jeunes: Array.from(S.days.values()).filter(C.estJeune).map(function (x) { return x.date; }) }));
     } catch (e) {
       var code = e && e.code;
       if (code !== 'cancelled') {
@@ -3430,7 +3476,7 @@ button { cursor: pointer; }
     var liste = h('div', { class: 'resultats', role: 'listbox', 'aria-label': 'Aliments trouvés' });
     var selection = h('p', { class: 'selection', hidden: true });
     var zq = zoneQuantite({ prefix: 'm', grammes: o.grammes }), q = zq.q;
-    var repas = selectRepas('m-repas', C.inferMeal(now.time));
+    var repas = selectRepas('m-repas', C.inferMeal(now.time, C.estJeune(S.days.get(S.date))));
     var date = h('input', { id: 'm-date', type: 'date', value: S.date, max: now.date });
     var heure = h('input', { id: 'm-heure', type: 'time', value: S.date === now.date ? now.time : '' });
     var nom = h('input', { id: 'm-nom', type: 'text', maxlength: '80', value: o.recherche || '' });
@@ -3863,15 +3909,38 @@ button { cursor: pointer; }
     if (lecture) return h('div', { class: cls }, kids);
     return h('button', { type: 'button', class: cls, 'aria-label': e.food + ', ' + C.fmt1(e.grams) + ' grammes, ' + C.fmtInt(e.kcal) + ' kilocalories. Ouvrir le détail.', onclick: function () { dialogueLigne(date, e.id); } }, kids);
   }
+  // Jour de jeûne : un appui le marque ou le retire. Le shour compte alors comme petit-déjeuner et l'iftar comme
+  // dîner, sans déjeuner ; la journée est complète dès que l'iftar est saisi.
+  function blocJeune(date, doc) {
+    var oui = C.estJeune(doc);
+    return h('div', { class: 'jeune' },
+      h('button', { type: 'button', id: 'btn-jeune', class: 'puce' + (oui ? ' active' : ''), 'aria-pressed': oui ? 'true' : 'false', onclick: function () { basculerJeune(date); } },
+        (oui ? '✓ ' : '') + (date === S.today ? "Je jeûne aujourd'hui" : 'Jour de jeûne')),
+      oui ? h('span', { class: 'note', text: 'Shour = petit-déjeuner, iftar = dîner, sans déjeuner.' }) : null);
+  }
+  async function basculerJeune(date) {
+    var oui = !C.estJeune(S.days.get(date));
+    try {
+      await changeDay(date, function (doc) { doc.jeune = oui; doc.jeuneAt = new Date().toISOString(); });
+      toast(oui ? "Jour de jeûne : le shour compte comme petit-déjeuner, l'iftar comme dîner." : "Ce jour n'est plus marqué comme jour de jeûne.");
+    } catch (e) {
+      toast("L'enregistrement a échoué : " + (e && e.message ? e.message : 'erreur inconnue') + '.');
+    }
+    render();
+  }
   function blocRepas(date, doc, tot, lecture) {
-    var entries = C.sortEntries((doc && doc.entries) || []), out = [];
+    var entries = C.sortEntries((doc && doc.entries) || []), out = [], jeune = C.estJeune(doc);
     C.MEALS.forEach(function (m) {
-      var list = entries.filter(function (e) { return e.meal === m.key; });
-      if (!list.length) return;
+      var list = entries.filter(function (e) { return e.meal === m.key; }), lib = C.mealName(m.key, jeune);
+      if (!list.length) {
+        // Jour de jeûne : un shour absent se voit, qu'il soit oublié ou qu'il n'y en ait pas eu.
+        if (jeune && m.key === 'petit-dejeuner' && entries.some(C.isActive)) out.push(h('div', { class: 'repas sans' }, h('div', { class: 'repas-tete' }, h('h3', { text: lib }), h('span', { class: 'repas-heure' }), h('span', { class: 'repas-kcal', text: 'aucun' }))));
+        return;
+      }
       var mt = tot.meals[m.key], outil = !lecture && list.some(C.isActive);
       out.push(h('div', { class: 'repas' },
-        h('div', { class: 'repas-tete' + (outil ? ' outils' : '') }, h('h3', { text: m.label }), h('span', { class: 'repas-heure', text: mt && mt.first ? mt.first : mt && mt.firstAny ? 'saisi à ' + mt.firstAny : '' }),
-          outil ? h('button', { type: 'button', class: 'lien repas-outil', 'aria-label': 'Réutiliser le ' + m.label.toLowerCase() + ' du ' + C.frDate(date, 'moyen') + ' : copier ou garder comme favori', onclick: function () { dialogueReprise({ from: date, meal: m.key, date: S.today }); } }, 'Réutiliser') : null,
+        h('div', { class: 'repas-tete' + (outil ? ' outils' : '') }, h('h3', { text: lib }), h('span', { class: 'repas-heure', text: mt && mt.first ? mt.first : mt && mt.firstAny ? 'saisi à ' + mt.firstAny : '' }),
+          outil ? h('button', { type: 'button', class: 'lien repas-outil', 'aria-label': 'Réutiliser le ' + lib.toLowerCase() + ' du ' + C.frDate(date, 'moyen') + ' : copier ou garder comme favori', onclick: function () { dialogueReprise({ from: date, meal: m.key, date: S.today }); } }, 'Réutiliser') : null,
           h('span', { class: 'repas-kcal', text: mt ? C.fmtInt(mt.kcal) : '0' })),
         list.map(function (e) { return ligneEntree(date, e, lecture); })));
     });
@@ -3935,7 +4004,7 @@ button { cursor: pointer; }
         dates.map(function (d) {
           var info = dayInfo(d), list = c.made.filter(function (m) { return m.date === d; });
           return h('div', { class: 'recu' },
-            h('p', { class: 'recu-date', text: C.MEAL_LABEL[list[0].entry.meal] + (list.some(function (m) { return m.entry.meal !== list[0].entry.meal; }) ? ' et autres repas' : '') + ', ' + C.frDate(d, 'moyen') }),
+            h('p', { class: 'recu-date', text: C.mealName(list[0].entry.meal, info.st.jeune) + (list.some(function (m) { return m.entry.meal !== list[0].entry.meal; }) ? ' et autres repas' : '') + ', ' + C.frDate(d, 'moyen') }),
             list.map(function (m) {
               var e = m.entry;
               return h('div', { class: 'recu-ligne' },
@@ -3961,7 +4030,7 @@ button { cursor: pointer; }
     return h('div', { class: 'raccourcis', id: 'raccourcis' },
       sug.length ? h('div', { class: 'raccourci-ligne' }, h('span', { class: 'raccourci-nom', text: 'Reprendre' }),
         h('div', { class: 'raccourci-puces' }, sug.map(function (x) {
-          return h('button', { type: 'button', class: 'puce', onclick: function () { dialogueReprise({ from: x.from, meal: x.meal, date: S.date }); } }, C.MEAL_LABEL[x.meal] + veille);
+          return h('button', { type: 'button', class: 'puce', onclick: function () { dialogueReprise({ from: x.from, meal: x.meal, date: S.date }); } }, C.mealName(x.meal, C.estJeune(S.days.get(x.from))) + veille);
         }))) : null,
       favs.length ? h('div', { class: 'raccourci-ligne' }, h('span', { class: 'raccourci-nom', text: 'Favoris' }),
         h('div', { class: 'raccourci-puces' }, favs.map(function (f) {
@@ -4024,13 +4093,13 @@ button { cursor: pointer; }
         : h('p', { class: 'note' }, en.reason === 'mineur' ? "Les formules de dépense sont établies pour l'adulte : l'estimation n'est pas proposée avant 18 ans." : 'Pour estimer la dépense et le bilan, renseignez votre profil. ',
           en.reason === 'mineur' ? null : h('button', { type: 'button', class: 'lien', onclick: function () { go('donnees'); } }, 'Ouvrir mon profil'))], null, en.ok ? 'kcal' : null));
     // Repas
-    var repas = blocRepas(S.date, doc, info.tot, false), rac = raccourcis();
+    var repas = blocRepas(S.date, doc, info.tot, false), rac = raccourcis(), bj = blocJeune(S.date, doc);
     if (repas.length) {
-      out.push(section('Repas', [rac, repas, h('div', { class: 'total-jour' }, h('span', { text: 'Total du jour' }), h('span', { class: 'l-kcal', text: kcal(info.tot.kcal) })),
+      out.push(section('Repas', [bj, rac, repas, h('div', { class: 'total-jour' }, h('span', { text: 'Total du jour' }), h('span', { class: 'l-kcal', text: kcal(info.tot.kcal) })),
         h('p', { class: 'macro-ligne', text: 'Protéines ' + gr(info.tot.p) + '   Glucides ' + gr(info.tot.g) + '   Lipides ' + gr(info.tot.l) + '   Fibres ' + gr(info.tot.f) })], 'registre', 'kcal'));
     } else {
       var ex = WEB ? ['Couscous 300 g', 'Pain 60 g', 'Œuf dur', '8 500 pas'] : ['Petit-déjeuner : deux œufs, un morceau de pain et un café au lait', 'Déjeuner : 200 g de couscous et 150 g de poulet', 'Ajoute une mandarine à mon goûter', '8 500 pas'];
-      out.push(section('Repas', [rac, h('p', { class: 'vide', text: WEB ? (S.date === S.today ? "Aucun repas saisi aujourd'hui. Écrivez un aliment et sa quantité, puis choisissez-le dans la table, par exemple :" : 'Aucun repas saisi pour ce jour. Pour en ajouter un, utilisez la saisie manuelle ou un favori.')
+      out.push(section('Repas', [bj, rac, h('p', { class: 'vide', text: WEB ? (S.date === S.today ? "Aucun repas saisi aujourd'hui. Écrivez un aliment et sa quantité, puis choisissez-le dans la table, par exemple :" : 'Aucun repas saisi pour ce jour. Pour en ajouter un, utilisez la saisie manuelle ou un favori.')
         : S.date === S.today ? "Aucun repas saisi aujourd'hui. Écrivez ce que vous avez mangé, comme vous le diriez :" : 'Aucun repas saisi pour ce jour. Pour en ajouter un, écrivez-le en précisant la date, ou utilisez la saisie manuelle.' }),
         S.date === S.today ? h('div', { class: 'exemples' }, ex.map(function (t) { return h('button', { type: 'button', class: 'puce', onclick: function () { var m = $('message'); m.value = t; m.focus(); ajusterSaisie(); } }, t); })) : null,
         !S.loss && !days.some(C.dayHasData) ? h('p', { class: 'note reprise' }, 'Vous teniez déjà ce journal ? ',
@@ -4119,8 +4188,8 @@ button { cursor: pointer; }
     out.push(section('Apports du ' + C.frDate(S.date, 'moyen'), [
       h('p', { class: 'grand', id: 'bilan-total' }, h('span', { class: 'grand-val', text: C.fmtInt(tot.kcal) }), ' kcal sur ' + tot.n + ' aliment' + (tot.n > 1 ? 's' : '') + ' et ' + tot.mealCount + ' repas'),
       h('p', { class: 'etat etat-' + st.state, text: cap(C.statusText(st, tot.n)) }),
-      tot.n ? barres(C.MEALS.filter(function (m) { return tot.meals[m.key]; }).map(function (m) { var v = tot.meals[m.key].kcal; return { label: m.label, value: v, text: C.fmtInt(v) + ' kcal, ' + C.fmtPct(tot.kcal ? 100 * v / tot.kcal : 0) }; })) : null,
-      tot.n ? tableau(['Repas', 'kcal', 'Prot.', 'Gluc.', 'Lip.', 'Fibres'], C.MEALS.filter(function (m) { return tot.meals[m.key]; }).map(function (m) { var x = tot.meals[m.key]; return { cells: [m.label, C.fmtInt(x.kcal), C.fmt1(x.p), C.fmt1(x.g), C.fmt1(x.l), C.fmt1(x.f)] }; })
+      tot.n ? barres(C.MEALS.filter(function (m) { return tot.meals[m.key]; }).map(function (m) { var v = tot.meals[m.key].kcal; return { label: C.mealName(m.key, st.jeune), value: v, text: C.fmtInt(v) + ' kcal, ' + C.fmtPct(tot.kcal ? 100 * v / tot.kcal : 0) }; })) : null,
+      tot.n ? tableau(['Repas', 'kcal', 'Prot.', 'Gluc.', 'Lip.', 'Fibres'], C.MEALS.filter(function (m) { return tot.meals[m.key]; }).map(function (m) { var x = tot.meals[m.key]; return { cells: [C.mealName(m.key, st.jeune), C.fmtInt(x.kcal), C.fmt1(x.p), C.fmt1(x.g), C.fmt1(x.l), C.fmt1(x.f)] }; })
         .concat([{ cls: 'total', cells: ['Total', C.fmtInt(tot.kcal), C.fmt1(tot.p), C.fmt1(tot.g), C.fmt1(tot.l), C.fmt1(tot.f)] }])) : null]));
     if (tot.n) out.push(section('Macronutriments', [jauges(tot), h('p', { class: 'note', text: 'Fibres : ' + gr(tot.f) + (tot.fInconnu ? ' (inconnues pour ' + tot.fInconnu + ' aliment' + (tot.fInconnu > 1 ? 's' : '') + ')' : '') + '. Repère indicatif pour un adulte : 30 g par jour.' }),
       h('p', { class: 'note', text: "Repères de l'ANSES pour l'adulte, donnés à titre d'information." })]));
@@ -4225,13 +4294,30 @@ button { cursor: pointer; }
     return phr.length ? phr.join(' ') : null;
   }
   // ------------------------------------------------ rapport de la semaine rédigé par Claude
+  // Jours de jeûne de la semaine : les mêmes phrases dans l'onglet Semaine et dans la fiche envoyée à Claude.
+  function lignesJeune(rep) {
+    var j = rep.jeune, out = [], pj = function (n) { return n + ' jour' + (n > 1 ? 's' : ''); };
+    if (!j || !j.n) return out;
+    out.push(phrase(cap(pj(j.n)) + ' de jeûne : ' + j.dates.map(function (d) { return C.frDate(d, 'moyen'); }).join(', ')));
+    if (j.avg != null) out.push('Apport moyen les jours de jeûne : ' + kcal(j.avg) + (j.avgOrd != null ? ' ; les autres jours : ' + kcal(j.avgOrd) : '') + '.');
+    if (j.shour) out.push('Shour saisi ' + pj(j.shour.days) + ', ' + kcal(j.shour.avg) + ' en moyenne' + (j.sansShour ? ' ; ' + pj(j.sansShour) + ' de jeûne sans shour' : '') + '.');
+    else if (j.sansShour) out.push(cap(pj(j.sansShour)) + ' de jeûne sans shour.');
+    if (j.iftar) out.push('Iftar saisi ' + pj(j.iftar.days) + ', ' + kcal(j.iftar.avg) + ' en moyenne.');
+    return out;
+  }
+  // Libellé d'un repas dans les chiffres de la semaine : le shour et l'iftar y comptent avec le petit-déjeuner et le dîner.
+  function libRepasSemaine(k, rep) {
+    var b = C.MEAL_LABEL[k];
+    if (!rep.jeune || !rep.jeune.n) return b;
+    return k === 'petit-dejeuner' ? b + ' (shour compris)' : k === 'diner' ? b + ' (iftar compris)' : b;
+  }
   // Fiche de la semaine : les chiffres de l'onglet Semaine, en texte ; Claude ne rédige qu'à partir d'elle.
   function ficheSemaine(rep) {
     var eg = rep.energy, L = [], pl = function (n, mot) { return n + ' ' + mot + (n > 1 ? 's' : ''); };
     L.push('Semaine ' + C.isoWeek(rep.start).week + ', ' + C.frWeek(rep.start) + ' (du lundi au dimanche).');
     if (S.today >= rep.start && S.today <= rep.end) L.push("Semaine en cours : nous sommes le " + C.frDate(S.today, 'moyen') + '.');
     L.push('', 'SAISIES');
-    L.push('- Jours avec des repas saisis : ' + rep.withData + ' sur 7 ; journées complètes (petit-déjeuner, déjeuner et dîner saisis) : ' + rep.complete + '.');
+    L.push('- Jours avec des repas saisis : ' + rep.withData + ' sur 7 ; journées complètes (petit-déjeuner, déjeuner et dîner saisis, ou iftar un jour de jeûne) : ' + rep.complete + '.');
     if (rep.withData) {
       var tk = rep.total.kcal, sh = C.shares(rep.total);
       L.push('', 'APPORTS');
@@ -4239,11 +4325,12 @@ button { cursor: pointer; }
       L.push('- Moyenne par jour saisi : protéines ' + gr(rep.avg.p) + ', glucides ' + gr(rep.avg.g) + ', lipides ' + gr(rep.avg.l) + ', fibres ' + gr(rep.avg.f) + '.');
       if (sh) L.push("- Part de l'énergie sur la semaine : protéines " + C.fmtPct(sh.p) + ', glucides ' + C.fmtPct(sh.g) + ', lipides ' + C.fmtPct(sh.l) + '.');
       L.push('- Par repas : ' + C.MEALS.filter(function (m) { return rep.byMeal[m.key]; }).map(function (m) {
-        var b = rep.byMeal[m.key]; return m.label + ' ' + kcal(b.kcal) + ' (' + C.fmtPct(tk ? 100 * b.kcal / tk : 0) + ', saisi ' + pl(b.days, 'jour') + ')';
+        var b = rep.byMeal[m.key]; return libRepasSemaine(m.key, rep) + ' ' + kcal(b.kcal) + ' (' + C.fmtPct(tk ? 100 * b.kcal / tk : 0) + ', saisi ' + pl(b.days, 'jour') + ')';
       }).join(' ; ') + '.');
       var ext = function (d) { return C.frDate(d.date, 'moyen') + ', ' + kcal(d.tot.kcal) + (d.status.state !== 'complete' ? ' (' + C.statusText(d.status, d.tot.n) + ')' : ''); };
       L.push('- Apport le plus élevé : ' + ext(rep.max) + (rep.withData > 1 ? ' ; le plus faible : ' + ext(rep.min) : '') + '.');
     }
+    if (rep.jeune && rep.jeune.n) { L.push('', 'JEÛNE'); lignesJeune(rep).forEach(function (t) { L.push('- ' + t); }); }
     L.push('', 'JOUR PAR JOUR');
     rep.days.forEach(function (d) {
       if (d.status.state === 'futur') return;
@@ -4251,6 +4338,7 @@ button { cursor: pointer; }
       if (d.energy.ok) x.push('dépense estimée ' + kcal(d.energy.total));
       if (d.energy.ok && d.tot.n) x.push('bilan estimé ' + C.fmtSigned(d.energy.balance) + ' kcal');
       x.push(d.energy.steps != null ? C.fmtInt(d.energy.steps) + ' pas' : 'pas non saisis');
+      if (d.status.jeune) x.push('jour de jeûne');
       if (d.tot.n) x.push('journée ' + etatCourt(d.status));
       L.push('- ' + x.join(' ; ') + '.');
     });
@@ -4271,7 +4359,7 @@ button { cursor: pointer; }
       var gt = groupesTexte(rep.groups);
       L.push('', 'HABITUDES');
       if (rep.habits.foods.length) L.push('- Aliments revenus au moins ' + rep.habits.minDays + ' jours : ' + rep.habits.foods.map(function (f) { return f.nom + ' (' + f.jours + ' j)'; }).join(', ') + '.');
-      rep.habits.times.forEach(function (x) { L.push('- ' + C.MEAL_LABEL[x.meal] + ' enregistré le plus souvent vers ' + x.time.replace(':', ' h ') + ' (' + x.n + ' lignes).'); });
+      rep.habits.times.forEach(function (x) { L.push('- ' + C.mealName(x.meal) + ' enregistré le plus souvent vers ' + x.time.replace(':', ' h ') + ' (' + x.n + ' lignes).'); });
       L.push('- ' + rep.distinctFoods + ' aliments différents, ' + gt.n + " familles d'aliments sur " + gt.total + (gt.abs.length ? ' ; non représentées : ' + gt.abs.join(', ') : '') + '.');
       rep.variations.forEach(function (v) { L.push('- Variation : ' + C.frDate(v.date, 'moyen') + ', ' + kcal(v.kcal) + ', ' + (v.dev > 0 ? '+' : '−') + Math.abs(Math.round(v.dev * 100)) + ' % par rapport à la moyenne' + (v.state !== 'complete' ? ' (journée partielle)' : '') + '.'); });
       observationsMacros(rep.total, false).forEach(function (t) { L.push('- ' + t); });
@@ -4390,22 +4478,23 @@ button { cursor: pointer; }
       tableau(['Jour', 'Apports', 'Dépense', 'Bilan', 'Pas', 'État'], rep.days.map(function (d) {
         var fut = d.status.state === 'futur';
         return { cls: d.date === S.today ? 'auj' : null, cells: [C.frDate(d.date, 'jourc') + ' ' + Number(d.date.slice(8)), fut ? '' : d.tot.n ? C.fmtInt(d.tot.kcal) : '–', !fut && d.energy.ok ? C.fmtInt(d.energy.total) : '–',
-          !fut && d.energy.ok && d.tot.n ? C.fmtSigned(d.energy.balance) : '–', d.energy.steps != null ? C.fmtInt(d.energy.steps) : '–', etatCourt(d.status)] };
+          !fut && d.energy.ok && d.tot.n ? C.fmtSigned(d.energy.balance) : '–', d.energy.steps != null ? C.fmtInt(d.energy.steps) : '–', (d.status.jeune && !fut ? 'jeûne, ' : '') + etatCourt(d.status)] };
       }), 'jours')]));
+    if (rep.jeune && rep.jeune.n) out.push(section('Jours de jeûne', h('ul', { class: 'puces' }, lignesJeune(rep).map(function (t) { return h('li', { text: t }); }))));
     if (rep.withData) {
       out.push(section('Jours extrêmes', h('ul', { class: 'puces' },
         h('li', { text: 'Apport le plus élevé : ' + C.frDate(rep.max.date, 'moyen') + ', ' + kcal(rep.max.tot.kcal) + (rep.max.status.state !== 'complete' ? ' (' + C.statusText(rep.max.status, rep.max.tot.n) + ')' : '') + '.' }),
         rep.withData > 1 ? h('li', { text: 'Apport le plus faible : ' + C.frDate(rep.min.date, 'moyen') + ', ' + kcal(rep.min.tot.kcal) + (rep.min.status.state !== 'complete' ? ' (' + C.statusText(rep.min.status, rep.min.tot.n) + ')' : '') + '.' }) : null)));
       var tk = rep.total.kcal;
-      out.push(section('Par type de repas', [barres(C.MEALS.filter(function (m) { return rep.byMeal[m.key]; }).map(function (m) { var b = rep.byMeal[m.key]; return { label: m.label, value: b.kcal, text: C.fmtInt(b.kcal) + ' kcal, ' + C.fmtPct(tk ? 100 * b.kcal / tk : 0) }; })),
-        h('p', { class: 'note', text: C.MEALS.filter(function (m) { return rep.byMeal[m.key]; }).map(function (m) { return m.label + ' saisi ' + rep.byMeal[m.key].days + ' jour' + (rep.byMeal[m.key].days > 1 ? 's' : ''); }).join(', ') + '.' })]));
+      out.push(section('Par type de repas', [barres(C.MEALS.filter(function (m) { return rep.byMeal[m.key]; }).map(function (m) { var b = rep.byMeal[m.key]; return { label: libRepasSemaine(m.key, rep), value: b.kcal, text: C.fmtInt(b.kcal) + ' kcal, ' + C.fmtPct(tk ? 100 * b.kcal / tk : 0) }; })),
+        h('p', { class: 'note', text: C.MEALS.filter(function (m) { return rep.byMeal[m.key]; }).map(function (m) { return libRepasSemaine(m.key, rep) + ' saisi ' + rep.byMeal[m.key].days + ' jour' + (rep.byMeal[m.key].days > 1 ? 's' : ''); }).join(', ') + '.' })]));
       out.push(section('Macronutriments de la semaine', [jauges(rep.total),
         tableau(['Moyenne par jour saisi', 'g'], [{ cells: ['Protéines', C.fmt1(rep.avg.p)] }, { cells: ['Glucides', C.fmt1(rep.avg.g)] }, { cells: ['Lipides', C.fmt1(rep.avg.l)] }, { cells: ['Fibres', C.fmt1(rep.avg.f)] }], 'etroit')]));
     }
     if (eg.days || eg.reason || eg.weightFirst) {
       var en = [];
       if (eg.days) {
-        en.push('Sur les ' + eg.days + ' journée' + (eg.days > 1 ? 's' : '') + ' où les trois repas principaux sont saisis, le bilan cumulé est de ' + C.fmtSigned(eg.balance) + ' kcal, soit environ ' + C.fmt2s(eg.kgTheo) + ' kg théoriques (7 700 kcal par kilogramme).');
+        en.push('Sur les ' + eg.days + ' journée' + (eg.days > 1 ? 's' : '') + ' où les repas principaux sont saisis (les trois repas, ou l\'iftar un jour de jeûne), le bilan cumulé est de ' + C.fmtSigned(eg.balance) + ' kcal, soit environ ' + C.fmt2s(eg.kgTheo) + ' kg théoriques (7 700 kcal par kilogramme).');
         en.push('Cette variation est un ordre de grandeur : apports et dépenses sont estimés à 10 ou 20 % près, et le poids réel varie aussi avec l\'eau du corps.');
       } else if (eg.ok) en.push('Aucune journée complète cette semaine : le bilan cumulé n\'est pas calculé.');
       else en.push(eg.reason === 'mineur' ? "L'estimation de la dépense n'est pas proposée avant 18 ans." : 'Renseignez votre profil pour obtenir la dépense et le bilan.');
@@ -4419,7 +4508,7 @@ button { cursor: pointer; }
     if (rep.withData) {
       var hab = [];
       if (rep.habits.foods.length) hab.push('Aliments revenus au moins ' + rep.habits.minDays + ' jours : ' + rep.habits.foods.map(function (f) { return f.nom + ' (' + f.jours + ' j)'; }).join(', ') + '.');
-      rep.habits.times.forEach(function (x) { hab.push(C.MEAL_LABEL[x.meal] + ' enregistré le plus souvent vers ' + x.time.replace(':', ' h ') + ' (' + x.n + ' lignes).'); });
+      rep.habits.times.forEach(function (x) { hab.push(C.mealName(x.meal) + ' enregistré le plus souvent vers ' + x.time.replace(':', ' h ') + ' (' + x.n + ' lignes).'); });
       var gt = groupesTexte(rep.groups);
       hab.push(rep.distinctFoods + ' aliments différents sur la semaine, ' + gt.n + " familles d'aliments sur " + gt.total + (gt.abs.length ? ' ; non représentées : ' + gt.abs.join(', ') : '') + '.');
       out.push(section('Habitudes', h('ul', { class: 'puces' }, hab.map(function (t) { return h('li', { text: t }); }))));
@@ -4676,7 +4765,7 @@ button { cursor: pointer; }
       h('li', { text: 'Métabolisme de base : formule de Mifflin-St Jeor (poids, taille, âge, sexe).' }),
       h('li', { text: 'Marche : longueur du pas estimée à 0,414 fois la taille ; 0,5 kcal par kilogramme et par kilomètre, en plus du repos.' }),
       h('li', { text: 'Digestion : 10 % des apports. Autres activités : (MET − 1) × poids × durée en heures.' }),
-      h('li', { text: 'Variation de poids théorique : bilan cumulé divisé par 7 700 kcal par kilogramme, sur les journées où les trois repas principaux sont saisis.' }),
+      h('li', { text: 'Variation de poids théorique : bilan cumulé divisé par 7 700 kcal par kilogramme, sur les journées où les trois repas principaux sont saisis, ou l\'iftar un jour de jeûne.' }),
       h('li', { text: 'Tendance du poids : moyenne lissée des pesées. À chaque pesée, la tendance se rapproche de la nouvelle valeur d\'une part égale à 1 − 0,9 puissance le nombre de jours écoulés depuis la pesée précédente (10 % après un jour, 52 % après une semaine).' }),
       h('li', { text: "Même aliment, mêmes valeurs : un aliment absent de la table est rangé dans Mes aliments à sa première saisie, avec ses valeurs pour 100 g ; les saisies suivantes les reprennent." }),
       h('li', { text: 'Repas repris ou favoris : les quantités et leur marquage sont recopiés ; les valeurs pour 100 g sont celles de la table ou de Mes aliments au moment de la reprise. Une quantité modifiée à la reprise est enregistrée comme déclarée.' }),
