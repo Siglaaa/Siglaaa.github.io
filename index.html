@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <script>
 window.NUTRI_MODE = 'web';
-window.NUTRI_VERSION = '2026-11-29-b2c9cdfc';
+window.NUTRI_VERSION = '2026-12-25';
 if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -943,7 +943,7 @@ button { cursor: pointer; }
   // Noms en arabe (« Grenade (رمان) ») : la clé latine les ignore ; ils sont cherchés tels quels, sans voyelles
   // ni allongement, avec les formes de l'alif ramenées à une seule (أ إ آ → ا), ى → ي et ة → ه.
   function brut(s) {
-    return String(s || '').toLowerCase().replace(/[\u064b-\u065f\u0670\u0640]/g, '')
+    return String(s || '').toLowerCase().replace(/[\u064b-\u065f\u0670\u0640\u200e\u200f\u2066-\u2069]/g, '')
       .replace(/[\u0622\u0623\u0625]/g, '\u0627').replace(/\u0649/g, '\u064a').replace(/\u0629/g, '\u0647');
   }
   function motsArabes(q) {
@@ -2100,6 +2100,21 @@ button { cursor: pointer; }
     });
     return plan;
   }
+  // Ce qu'une copie de secours contient et que le journal n'a plus : lignes, et journées absentes (pas, poids, jeûne).
+  // Une ligne annulée reste dans le journal, aucune n'est jamais supprimée : une ligne absente a donc été perdue.
+  function perteDepuisCopie(days, copie) {
+    var ids = {}, rien = { lignes: 0, jours: 0 };
+    eachDay(days, function (d) { ((d && d.entries) || []).forEach(function (e) { ids[e.id] = 1; }); });
+    var suspecte = ((copie && copie.jours) || []).some(function (j) {
+      return !!j && ((j.entries || []).some(function (e) { return !!e && !ids[e.id]; }) || (!getDay(days, j.date) && dayHasData(j)));
+    });
+    if (!suspecte) return rien;
+    // Relue comme pour une restauration : ce qui y est illisible ne pourrait pas revenir et ne compte pas.
+    var lue = parseBackup(JSON.stringify(copie));
+    if (!lue.ok) return rien;
+    var plan = planMerge(days, lue.days);
+    return { lignes: plan.added, jours: plan.writes.filter(function (j) { return !getDay(days, j.date); }).length };
+  }
 
   // ---------------------------------------------------------- exports à plat
   function flatRows(days) {
@@ -2385,7 +2400,7 @@ button { cursor: pointer; }
     inferMeal: inferMeal, buildInstructions: buildInstructions, buildContext: buildContext, interpret: interpret, localCommand: localCommand, parseJsonLoose: parseJsonLoose,
     buildBackup: buildBackup, parseBackup: parseBackup, sanitizeEntry: sanitizeEntry, sanitizeAct: sanitizeAct, sanitizeProfile: sanitizeProfile,
     sanitizeItem: sanitizeItem, sanitizeFavorite: sanitizeFavorite, mergeFavoris: mergeFavoris,
-    mergeList: mergeList, planMerge: planMerge, countEntries: countEntries,
+    mergeList: mergeList, planMerge: planMerge, countEntries: countEntries, perteDepuisCopie: perteDepuisCopie,
     flatRows: flatRows, buildCsv: buildCsv, buildWorkbook: buildWorkbook,
     POIDS_PORTION: POIDS_PORTION, portionComptable: portionComptable, sanitizePortion: sanitizePortion, grammesPortion: grammesPortion, texteNombre: texteNombre,
     texteQuantite: texteQuantite, memePortion: memePortion, quantiteDeclaree: quantiteDeclaree, portionDeLigne: portionDeLigne, portionLigne: portionLigne,
@@ -2640,8 +2655,17 @@ button { cursor: pointer; }
   // Typographie française : espace insécable avant « : ; ? ! » et après « ; un signe ne commence jamais une ligne.
   // Un nombre reste avec son unité (« 63 kcal », « 100 g ») et une flèche avec ce qui la précède.
   function typo(t) {
-    return String(t).replace(/ ([:;?!\u00bb])/g, '\u00a0$1').replace(/\u00ab /g, '\u00ab\u00a0')
+    return isolerArabe(String(t)).replace(/ ([:;?!\u00bb])/g, '\u00a0$1').replace(/\u00ab /g, '\u00ab\u00a0')
       .replace(/(\d)( (kcal|kJ|kg|g|cm|ml|km|min|h|%|pas))(?![A-Za-z\u00c0-\u00ff0-9])/g, function (m, d, x, u) { return d + '\u00a0' + u; }).replace(/ \u2192/g, '\u00a0\u2192');
+  }
+  // Mots arabes dans un texte français : isolés (U+2068 … U+2069), sinon le nombre qui suit s'affiche avant eux
+  // (« Mbasses 348 : مبسس »). Un texte qui commence en arabe (onglet Derja, message dicté) garde son sens de lecture.
+  var AR = '\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff', LAT = 'A-Za-z\u00c0-\u024f';
+  var RE_AR = new RegExp('[' + AR + ']'), RE_LATIN_DABORD = new RegExp('^[^' + AR + LAT + ']*[' + LAT + ']');
+  var RE_MOTS_AR = new RegExp('\u2068[^\u2069]*\u2069|[' + AR + ']+(?:[\\s\\d.-]+[' + AR + ']+)*', 'g');
+  function isolerArabe(t) {
+    if (!RE_AR.test(t) || !RE_LATIN_DABORD.test(t)) return t;
+    return t.replace(RE_MOTS_AR, function (m) { return m.charAt(0) === '\u2068' ? m : '\u2068' + m + '\u2069'; });
   }
   function append(n, kid) {
     if (kid == null || kid === false) return;
@@ -2781,6 +2805,8 @@ button { cursor: pointer; }
   function afterWrite() {
     S.wIdx = C.weightIndex(S.days);
     S.mIdx = C.mesuresIndex(S.days);
+    // Perte signalée et pas encore réglée : le témoin et la copie de secours restent ceux d'avant la perte.
+    if (S.loss) return;
     var days = Array.from(S.days.values());
     Depot.setSentinel({ lignes: C.countEntries(days), jours: days.filter(C.dayHasData).length, le: new Date().toISOString() });
     clearTimeout(snapTimer);
@@ -3108,6 +3134,7 @@ button { cursor: pointer; }
       await changeDay(doc.date, function (cur) {
         cur.entries = doc.entries; cur.acts = doc.acts; cur.steps = doc.steps; cur.stepsAt = doc.stepsAt; cur.weight = doc.weight; cur.weightAt = doc.weightAt;
         cur.waist = doc.waist == null ? null : doc.waist; cur.waistAt = doc.waistAt || null; cur.hip = doc.hip == null ? null : doc.hip; cur.hipAt = doc.hipAt || null;
+        cur.jeune = doc.jeune === true; cur.jeuneAt = doc.jeuneAt || null;
       }, 0);
     }
     var profil = false;
@@ -3119,7 +3146,8 @@ button { cursor: pointer; }
     var por = C.mergePortionsPerso(S.meta.mesPortions, parsed.mesPortions);
     if (por.stats.added || por.stats.replaced) await saveListe('mesPortions', function (list) { list.length = 0; por.list.forEach(function (x) { list.push(x); }); });
     var amorces = await amorcerMesAliments();
-    S.loss = null;
+    // Un fichier plus ancien que la copie de secours ne rend pas tout : ce qui manque encore reste signalé.
+    S.loss = chercherPerte();
     afterWrite();
     return { plan: plan, profil: profil, favoris: fav.stats, mesAliments: { added: mes.stats.added + amorces.length, replaced: mes.stats.replaced }, portions: por.stats };
   }
@@ -3133,7 +3161,7 @@ button { cursor: pointer; }
         h('li', null, plan.added + ' ligne' + (plan.added > 1 ? 's' : '') + ' à ajouter'),
         h('li', null, plan.replaced + ' ligne' + (plan.replaced > 1 ? 's' : '') + ' plus récente' + (plan.replaced > 1 ? 's' : '') + ' dans le fichier, à reprendre'),
         h('li', null, plan.kept + ' ligne' + (plan.kept > 1 ? 's' : '') + ' déjà présente' + (plan.kept > 1 ? 's' : '') + ', inchangée' + (plan.kept > 1 ? 's' : '')),
-        plan.extras ? h('li', null, plan.extras + ' donnée' + (plan.extras > 1 ? 's' : '') + " d'activité ou de poids à reprendre") : null,
+        plan.extras ? h('li', null, plan.extras + ' donnée' + (plan.extras > 1 ? 's' : '') + " d'activité, de poids, de mesure ou de jeûne à reprendre") : null,
         nf ? h('li', null, nf + ' repas favori' + (nf > 1 ? 's' : '') + ' à ajouter ou à mettre à jour') : null,
         nm ? h('li', null, nm + ' aliment' + (nm > 1 ? 's' : '') + ' de Mes aliments à ajouter ou à mettre à jour') : null,
         np ? h('li', null, np + ' portion' + (np > 1 ? 's' : '') + ' à vous à ajouter ou à mettre à jour') : null,
@@ -3164,6 +3192,37 @@ button { cursor: pointer; }
     var parsed = snap ? C.parseBackup(JSON.stringify(snap)) : { ok: false };
     if (!parsed.ok) { toast("Aucune copie de secours exploitable sur l'appareil."); return; }
     proposerRestauration(parsed, "Copie de secours de l'appareil");
+  }
+  // Journal effacé par le navigateur : la copie de secours a des lignes ou des journées que le journal n'a plus ou, sans
+  // copie, le journal est vide alors que le témoin comptait des lignes. La perte se relit à chaque démarrage : elle reste
+  // signalée, et la copie intacte (afterWrite), tant que la personne n'a pas restauré ou choisi de continuer sans.
+  function chercherPerte() {
+    var days = Array.from(S.days.values()), vide = !days.some(C.dayHasData);
+    var temoin = Depot.sentinel(), copie = Depot.snapshot(), p = C.perteDepuisCopie(S.days, copie);
+    if (p.lignes || p.jours) {
+      return vide && temoin && temoin.lignes > 0 ? { vide: true, lignes: temoin.lignes, jours: p.jours, le: temoin.le, copie: true }
+        : { vide: vide, lignes: p.lignes, jours: p.jours, le: copie.exporteLe, copie: true };
+    }
+    return vide && temoin && temoin.lignes > 0 ? { vide: true, lignes: temoin.lignes, jours: 0, le: temoin.le, copie: false } : null;
+  }
+  function textePerte(p) {
+    var n = p.lignes || p.jours, quoi = n + (p.lignes ? ' ligne' : ' journée') + (n > 1 ? 's' : '');
+    return p.vide
+      ? 'Le journal de cet appareil est vide, alors que ' + quoi + ' y figurai' + (n > 1 ? 'en' : '') + 't le ' + C.stampTunis(p.le) + '. Les données locales ont probablement été effacées.'
+      : 'Il manque ' + quoi + ' au journal de cet appareil, par rapport à sa copie de secours du ' + C.stampTunis(p.le) + '. Les données locales ont probablement été effacées. La restauration remet ce qui manque et garde ce que vous avez noté depuis.';
+  }
+  function continuerSansRestaurer() {
+    var copie = !!(S.loss && S.loss.copie);
+    dialogue({
+      titre: 'Continuer sans restaurer ?',
+      corps: h('p', { text: copie
+        ? 'La copie de secours sera remplacée par le journal actuel : ce qui a été perdu ne pourra plus revenir depuis cet appareil. Un fichier de sauvegarde pourra toujours être restauré, dans Données.'
+        : 'Ce message ne sera plus affiché. Un fichier de sauvegarde pourra toujours être restauré, dans Données.' }),
+      actions: [{ label: 'Annuler' }, { label: 'Continuer sans restaurer', kind: 'danger', onClick: function () {
+        S.loss = null; afterWrite();
+        toast('Le journal continue sans ce qui a été perdu.'); render();
+      } }]
+    });
   }
   async function autoTest() {
     var r = [], n = Array.from(S.days.values());
@@ -4044,8 +4103,9 @@ button { cursor: pointer; }
     if (S.storeKind === 'memoire') out.push(avis('critique', WEB ? "Le navigateur ne permet pas de garder les données (navigation privée ?) : ce que vous saisissez disparaîtra à la fermeture. Ouvrez la page dans une fenêtre normale, ou exportez une sauvegarde avant de quitter." : "Le stockage local n'est pas disponible dans cette vue : ce que vous saisissez disparaîtra à la fermeture. Ouvrez la page dans l'application Claude, ou exportez une sauvegarde avant de quitter."));
     if (WEB && !estInstallee() && !lignes) out.push(avis('info', "Pour l'ouvrir comme une application, même sans connexion, installez-la sur l'écran d'accueil.",
       [S.install ? { label: 'Installer', onClick: installer } : { label: 'Comment faire', onClick: function () { go('donnees'); } }]));
-    if (S.loss) out.push(avis('critique', 'Le journal de cet appareil est vide, alors que ' + S.loss.lignes + ' ligne(s) y figuraient le ' + C.stampTunis(S.loss.le) + '. Les données locales ont probablement été effacées.',
-      [S.loss.copie ? { label: 'Restaurer la copie de secours', onClick: restaurerCopie } : null, { label: 'Restaurer un fichier', onClick: function () { $('fichier-restauration').click(); } }].filter(Boolean)));
+    if (S.loss) out.push(avis('critique', textePerte(S.loss),
+      [S.loss.copie ? { label: 'Restaurer la copie de secours', onClick: restaurerCopie } : null, { label: 'Restaurer un fichier', onClick: function () { $('fichier-restauration').click(); } },
+        { label: 'Continuer sans restaurer', onClick: continuerSansRestaurer }].filter(Boolean)));
     var joursDepuis = S.meta.lastBackupAt ? C.diffDays(S.today, C.nowTunis(new Date(S.meta.lastBackupAt)).date) : null;
     if (lignes && ((joursDepuis == null && (S.meta.changes || 0) >= 15) || (joursDepuis != null && joursDepuis >= 7 && (S.meta.changes || 0) > 0)))
       out.push(avis('alerte', joursDepuis == null ? 'Aucune sauvegarde en fichier pour le moment : ' + lignes + ' ligne(s) ne reposent que sur la mémoire de l\'application.' : 'Dernière sauvegarde en fichier il y a ' + joursDepuis + ' jours.',
@@ -4695,7 +4755,8 @@ button { cursor: pointer; }
     return out;
   }
   function sectionApplication() {
-    var v = String(window.NUTRI_VERSION || ''), d = v.slice(0, 10), installee = estInstallee();
+    // Date de la dernière mise à jour : celle du programme ou celle de la table des aliments, la plus récente des deux.
+    var d = [String(window.NUTRI_VERSION || '').slice(0, 10), String((C.REF.doc && C.REF.doc.version) || '')].filter(function (x) { return C.isDate(x); }).sort().pop() || '', installee = estInstallee();
     return section('Application', [
       h('p', { id: 'etat-installation', text: installee ? "Installée sur cet appareil : elle s'ouvre depuis l'écran d'accueil, même sans connexion." : "Pas encore installée sur cet appareil." }),
       !installee && S.install ? h('div', { class: 'bloc-actions' }, h('button', { type: 'button', class: 'btn btn-principal', id: 'btn-installer', onclick: installer }, "Installer sur l'écran d'accueil")) : null,
@@ -5247,15 +5308,16 @@ button { cursor: pointer; }
     etape('calcul des tendances');
     S.wIdx = C.weightIndex(S.days);
     S.mIdx = C.mesuresIndex(S.days);
-    // Aliments déjà saisis hors table (y compris avant cette version) : rangés dans Mes aliments.
-    etape('Mes aliments');
-    try { await amorcerMesAliments(); } catch (e) { /* le journal reste utilisable ; nouvel essai au prochain démarrage */ }
-    etape('affichage');
-    var lignes = C.countEntries(Array.from(S.days.values())), temoin = Depot.sentinel();
-    if (!lignes && !Array.from(S.days.values()).some(C.dayHasData) && temoin && temoin.lignes > 0) {
-      var snap = Depot.snapshot();
-      S.loss = { lignes: temoin.lignes, le: temoin.le, copie: !!(snap && snap.jours && snap.jours.length) };
+    // Journal effacé, en tout ou en partie : la perte est relevée avant toute écriture, pour qu'aucun rangement du
+    // démarrage ne remplace le témoin ni la copie de secours avant le choix.
+    etape('contrôle des pertes');
+    try { S.loss = chercherPerte(); } catch (e) { S.loss = null; }
+    if (!S.loss) {
+      // Aliments déjà saisis hors table (y compris avant cette version) : rangés dans Mes aliments.
+      etape('Mes aliments');
+      try { await amorcerMesAliments(); } catch (e) { /* le journal reste utilisable ; nouvel essai au prochain démarrage */ }
     }
+    etape('affichage');
     S.ready = true;
     $('chargement').hidden = true;
     render();
