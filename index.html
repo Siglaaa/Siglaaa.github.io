@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <script>
 window.NUTRI_MODE = 'web';
-window.NUTRI_VERSION = '2026-12-25';
+window.NUTRI_VERSION = '2026-12-27';
 if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1313,7 +1313,7 @@ button { cursor: pointer; }
     if (out.span < TENDANCE.reculMin) { out.reason = 'recul'; return out; }
     var bal = 0, n = 0;
     for (var d = out.first.date; d < out.last.date; d = addDays(d, 1)) {
-      var doc = getDay(days, d), t = totals(doc ? doc.entries : []);
+      var doc = getDay(days, d), t = totals(doc ? doc.entries : [], estJeune(doc));
       var en = dayEnergy(doc, t, profile, weightAt(wIdx || [], profile, d), d);
       if (countsForBalance(t, en, estJeune(doc))) { n++; bal += en.balance; }
     }
@@ -1349,6 +1349,18 @@ button { cursor: pointer; }
     if (key === 'iftar' || (jeune && key === 'diner')) return 'Iftar';
     return MEAL_LABEL[key] || key;
   }
+  // Repas où compte chaque ligne d'une journée. Un jour de jeûne, ce qui est mangé après le shour rompt le jeûne : un repas
+  // noté en déjeuner ou en goûter (favori, saisie faite avant de marquer le jour) compte donc avec l'iftar. Une collation
+  // reste une collation, sauf avant midi (shour) ou si rien d'autre n'a rompu le jeûne (iftar). La ligne garde le repas
+  // saisi : si le jour n'est plus marqué, elle reprend sa place.
+  function repasCompte(entries, jeune) {
+    if (!jeune) return function (e) { return e.meal; };
+    var rompu = (entries || []).some(function (e) { return isActive(e) && (e.meal === 'dejeuner' || e.meal === 'gouter' || e.meal === 'diner'); });
+    return function (e) {
+      if (e.meal === 'petit-dejeuner' || (e.meal === 'collation' && isTime(e.time) && e.time < '12:00')) return 'petit-dejeuner';
+      return e.meal === 'collation' && rompu ? 'collation' : 'diner';
+    };
+  }
   // Une journée entre dans le bilan énergétique cumulé si ses repas principaux sont saisis (les trois repas,
   // ou l'iftar un jour de jeûne) et si la dépense a pu être calculée.
   function countsForBalance(tot, en, jeune) {
@@ -1356,7 +1368,8 @@ button { cursor: pointer; }
   }
 
   // ---------------------------------------------------------------- agrégats
-  function totals(entries) {
+  function totals(entries, jeune) {
+    var repas = repasCompte(entries, jeune);
     var t = { kcal: 0, p: 0, g: 0, l: 0, f: 0, n: 0, fInconnu: 0, qEstimees: 0, valeursIA: 0, incElevee: 0, meals: {}, mealCount: 0, groups: {} };
     (entries || []).forEach(function (e) {
       if (!isActive(e)) return;
@@ -1365,7 +1378,7 @@ button { cursor: pointer; }
       if (!e.qdec) t.qEstimees++;
       if (e.src === 'ia') t.valeursIA++;
       if (e.unc === 'élevée') t.incElevee++;
-      var m = t.meals[e.meal] || (t.meals[e.meal] = { kcal: 0, p: 0, g: 0, l: 0, f: 0, n: 0, first: null, firstAny: null });
+      var rk = repas(e), m = t.meals[rk] || (t.meals[rk] = { kcal: 0, p: 0, g: 0, l: 0, f: 0, n: 0, first: null, firstAny: null });
       m.n++; m.kcal += e.kcal; m.p += e.p; m.g += e.g; m.l += e.l; if (e.f != null) m.f += e.f;
       if (e.time && (!m.firstAny || e.time < m.firstAny)) m.firstAny = e.time;      // heure de saisie ou heure indiquée
       if (e.time && e.tdec && (!m.first || e.time < m.first)) m.first = e.time;    // heure indiquée par la personne
@@ -1417,7 +1430,7 @@ button { cursor: pointer; }
     var jn = { n: 0, dates: [], withData: 0, kcal: 0, ordWithData: 0, ordKcal: 0, shour: { days: 0, kcal: 0 }, iftar: { days: 0, kcal: 0 }, sansShour: 0 }; // jours de jeûne
     for (var i = 0; i < 7; i++) {
       var d = addDays(ws, i), doc = getDay(days, d), entries = (doc && doc.entries) || [];
-      var jeune = estJeune(doc), t = totals(entries), st = dayStatus(t, d, today, jeune);
+      var jeune = estJeune(doc), repas = repasCompte(entries, jeune), t = totals(entries, jeune), st = dayStatus(t, d, today, jeune);
       var en = dayEnergy(doc, t, profile, weightAt(wIndex, profile, d), d);
       var row = { date: d, tot: t, status: st, energy: en, weight: doc && numOk(doc.weight, 30, 300) ? doc.weight : null, counts: false, jeune: jeune };
       out.days.push(row);
@@ -1448,7 +1461,7 @@ button { cursor: pointer; }
         var k = norm(e.food);
         var fd = foods[k] || (foods[k] = { nom: e.food, jours: {}, fois: 0, kcal: 0 });
         fd.jours[d] = 1; fd.fois++; fd.kcal += e.kcal;
-        var tk = jeune && e.meal === 'petit-dejeuner' ? 'shour' : jeune && e.meal === 'diner' ? 'iftar' : e.meal;
+        var rk = repas(e), tk = jeune && rk === 'petit-dejeuner' ? 'shour' : jeune && rk === 'diner' ? 'iftar' : rk;
         if (e.time) (times[tk] || (times[tk] = [])).push(minutes(e.time));
       });
     }
@@ -1517,8 +1530,9 @@ button { cursor: pointer; }
       per100: clone(e.per100), unc: e.unc, note: e.note || '', groups: (e.groups || []).slice()
     };
   }
-  function mealItems(entries, meal) {
-    return sortEntries((entries || []).filter(function (e) { return isActive(e) && e.meal === meal; })).map(itemFromEntry);
+  function mealItems(entries, meal, jeune) {
+    var repas = repasCompte(entries, jeune);
+    return sortEntries((entries || []).filter(function (e) { return isActive(e) && repas(e) === meal; })).map(itemFromEntry);
   }
   function itemsTotal(items) {
     var t = 0;
@@ -1579,7 +1593,7 @@ button { cursor: pointer; }
   // Repas du jour d'avant, absents du jour affiché : suggestions « reprendre ». Repas principaux d'abord.
   function copySuggestions(days, date, max) {
     var prev = getDay(days, addDays(date, -1)), cur = getDay(days, date), jeune = estJeune(cur);
-    var tPrev = totals(prev ? prev.entries : []), tCur = totals(cur ? cur.entries : []);
+    var tPrev = totals(prev ? prev.entries : [], estJeune(prev)), tCur = totals(cur ? cur.entries : [], jeune);
     return MEALS.slice().sort(function (a, b) { return (b.main ? 1 : 0) - (a.main ? 1 : 0); })
       .filter(function (m) { return tPrev.meals[m.key] && !tCur.meals[m.key] && !(jeune && (m.key === 'dejeuner' || m.key === 'gouter')); })
       .slice(0, max || 3)
@@ -1706,10 +1720,10 @@ button { cursor: pointer; }
   function journalLines(days, today, nb) {
     var lines = [];
     for (var i = (nb || 3) - 1; i >= 0; i--) {
-      var d = addDays(today, -i), doc = getDay(days, d);
+      var d = addDays(today, -i), doc = getDay(days, d), repas = repasCompte(doc && doc.entries, estJeune(doc));
       sortEntries((doc && doc.entries) || []).forEach(function (e) {
         if (!isActive(e)) return;
-        lines.push([e.id, d, e.meal, e.time || '-', e.food, String(e.grams).replace('.', ',') + ' g' + (e.qtyText ? ' (' + e.qtyText + ')' : '')].join(' | '));
+        lines.push([e.id, d, repas(e), e.time || '-', e.food, String(e.grams).replace('.', ',') + ' g' + (e.qtyText ? ' (' + e.qtyText + ')' : '')].join(' | '));
       });
     }
     return lines;
@@ -1918,8 +1932,21 @@ button { cursor: pointer; }
       return { erreur: 'Mesure non enregistrée : indiquez le tour de taille entre ' + MESURE_LIM.taille[0] + ' et ' + MESURE_LIM.taille[1] + ' cm, le tour de hanches entre ' + MESURE_LIM.hanches[0] + ' et ' + MESURE_LIM.hanches[1] + ' cm.' };
     return { mesures: { waist: w == null ? null : r1(w), hip: hp == null ? null : r1(hp) }, date: hier ? addDays(today, -1) : today };
   }
+  // « Je jeûne aujourd'hui », « hier j'ai jeûné », « jour de jeûne », « اليوم صايم » : marque la journée, comme le bouton du
+  // Journal ; « je ne jeûne pas aujourd'hui » retire la marque. Une phrase plus longue n'est pas interprétée ici.
+  function jeuneDuTexte(raw, n, today) {
+    var hier = /\bhier\b/.test(n) || /البارح/.test(raw), jour = hier || /\baujourd ?hui\b/.test(n);
+    var fr = n.replace(/\b(?:aujourd ?hui|hier)\b/g, ' ').replace(/\s+/g, ' ').trim();
+    var ar = raw.replace(/[.!،]/g, ' ').replace(/(?:اليوم|البارح)/g, ' ').replace(/\s+/g, ' ').trim();
+    var date = hier ? addDays(today, -1) : today;
+    if (/^je (?:ne )?jeune (?:pas|plus)$/.test(fr)) return { jeune: false, date: date };
+    if (/^(?:je jeune|je jeunais|j ai jeune|je suis en jeune|je fais (?:le|un) jeune|(?:un )?jour de jeune)$/.test(fr) || (jour && fr === 'jeune')
+      || /^(?:(?:أنا|انا|راني) )?(?:كنت )?(?:صايمة?|صائمة?|نصوم|صمت)$/.test(ar)) return { jeune: true, date: date };
+    return null;
+  }
   function localCommand(text, today) {
-    var raw = String(text || '').trim(), n = norm(raw);
+    var raw = String(text || '').trim(), n = norm(raw), jeu = raw.length <= 70 ? jeuneDuTexte(raw, n, today) : null;
+    if (jeu) return jeu;
     if (!n || n.length > 70) return null;
     var m = /^(?:pas\s*:?\s*)?(\d{1,3}(?:[\s  .]?\d{3})*|\d+)\s*pas(?:\s+(aujourd\s?hui|hier|ce jour|du jour))?$/i.exec(raw.replace(/[’']/g, ' '))
       || /^pas\s*:?\s*(\d{1,3}(?:[\s  .]?\d{3})*|\d+)()$/i.exec(raw);
@@ -2120,7 +2147,8 @@ button { cursor: pointer; }
   function flatRows(days) {
     var rows = [];
     days.slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; }).forEach(function (d) {
-      sortEntries(d.entries).forEach(function (e) { rows.push({ date: d.date, e: e, jeune: d.jeune === true }); });
+      var repas = repasCompte(d.entries, estJeune(d));
+      sortEntries(d.entries).forEach(function (e) { rows.push({ date: d.date, e: e, jeune: estJeune(d), repas: repas(e) }); });
     });
     return rows;
   }
@@ -2136,7 +2164,7 @@ button { cursor: pointer; }
     var lines = [head.map(csvCell).join(';')];
     flatRows(days).forEach(function (r) {
       var e = r.e;
-      lines.push([frDate(r.date), e.time || '', MEAL_LABEL[e.meal], e.food, e.grams, e.kcal, e.p, e.g, e.l, e.f,
+      lines.push([frDate(r.date), e.time || '', MEAL_LABEL[r.repas], e.food, e.grams, e.kcal, e.p, e.g, e.l, e.f,
         e.qtyText, e.qdec ? 'déclarée' : 'estimée', SRC_LABEL[e.src] || e.src, e.unc, e.note,
         e.status === 'annulee' ? 'annulée' : 'active', e.id, stampTunis(e.createdAt), e.orig || '', r.jeune ? 'oui' : ''].map(csvCell).join(';'));
     });
@@ -2158,7 +2186,7 @@ button { cursor: pointer; }
       "Quantité d'origine", 'Quantité déclarée ou estimée', 'Source des valeurs', 'Incertitude', 'Hypothèses', 'Identifiant', 'Enregistré le (heure de Tunis)', 'Origine de la saisie', 'Jour de jeûne'].map(H)];
     active.forEach(function (r) {
       var e = r.e;
-      s1.push([{ v: excelSerial(r.date), s: 'd' }, e.time ? { v: excelTime(e.time), s: 't' } : null, { v: MEAL_LABEL[e.meal] }, { v: e.food },
+      s1.push([{ v: excelSerial(r.date), s: 'd' }, e.time ? { v: excelTime(e.time), s: 't' } : null, { v: MEAL_LABEL[r.repas] }, { v: e.food },
         { v: e.grams, s: 'n1' }, { v: e.kcal, s: 'n1' }, { v: e.p, s: 'n1' }, { v: e.g, s: 'n1' }, { v: e.l, s: 'n1' }, e.f == null ? null : { v: e.f, s: 'n1' },
         e.qtyText ? { v: e.qtyText } : null, { v: e.qdec ? 'déclarée' : 'estimée' }, { v: SRC_LABEL[e.src] || e.src }, { v: e.unc },
         e.note ? { v: e.note, s: 'w' } : null, { v: e.id }, { v: stampTunis(e.createdAt) }, e.orig ? { v: e.orig } : null, r.jeune ? { v: 'oui' } : null]);
@@ -2172,7 +2200,7 @@ button { cursor: pointer; }
     var dayRows = [];
     if (first) {
       for (var d = first, i = 0; d <= last; d = addDays(d, 1), i++) {
-        var doc = map[d], t = totals(doc ? doc.entries : []), st = dayStatus(t, d, today, estJeune(doc)), r = i + 2;
+        var doc = map[d], t = totals(doc ? doc.entries : [], estJeune(doc)), st = dayStatus(t, d, today, estJeune(doc)), r = i + 2;
         var kg = weightAt(wIdx, profile, d), en = dayEnergy(doc, t, profile, kg, d);
         var sum = function (col) { return 'SUMIFS(Aliments!$' + col + ':$' + col + ',Aliments!$A:$A,$A' + r + ')'; };
         var row = [{ v: excelSerial(d), s: 'd' }, { f: sum('F'), v: t.kcal, s: 'n1' }, { f: sum('G'), v: t.p, s: 'n1' }, { f: sum('H'), v: t.g, s: 'n1' },
@@ -2305,7 +2333,7 @@ button { cursor: pointer; }
       [{ v: 'Tour de taille / tour de hanches' }, { v: 'OMS' }, { v: 'Risque métabolique accru à partir de 0,90 (homme) ou 0,85 (femme)', s: 'w' }],
       [{ v: 'Masse grasse estimée' }, { v: 'RFM' }, { v: '64 - 20 x taille / tour de taille, + 12 pour une femme (Woolcott et Bergman, 2018)', s: 'w' }],
       [{ v: "Lecture d'ensemble" }, { v: 'Commission du Lancet, 2025' }, { v: "Excès de masse grasse si IMC > 40, ou deux indicateurs au-dessus du seuil, ou IMC de 30 ou plus et un indicateur. Seuils : tour de taille 102 cm (homme) ou 88 cm (femme) ; tour de taille / taille 0,5 ; taille / hanches 0,90 ou 0,85", s: 'w' }],
-      [{ v: 'Jour de jeûne' }, { v: 'Shour et iftar' }, { v: "Marqué d'un appui dans le Journal : le shour compte comme petit-déjeuner et l'iftar comme dîner, sans déjeuner ; la journée est complète dès que l'iftar est saisi, avec ou sans shour", s: 'w' }]];
+      [{ v: 'Jour de jeûne' }, { v: 'Shour et iftar' }, { v: "Marqué d'un appui dans le Journal : le shour compte comme petit-déjeuner et l'iftar comme dîner, sans déjeuner ; un repas noté en déjeuner ou en goûter ce jour-là compte avec l'iftar ; la journée est complète dès que l'iftar est saisi, avec ou sans shour", s: 'w' }]];
 
     // 6. Table de référence.
     var s6 = [['Aliment', 'Calories (kcal/100 g)', 'Protéines (g)', 'Glucides (g)', 'Lipides (g)', 'Fibres (g)', 'Portions usuelles', 'Source', 'Référence dans la source', 'Incertitude', 'Remarque', 'Identifiant'].map(H)];
@@ -2393,7 +2421,7 @@ button { cursor: pointer; }
     arrondi: arrondi, mesureOk: mesureOk, mesuresIndex: mesuresIndex, mesureAt: mesureAt, hancheAt: hancheAt, poidsImc: poidsImc, classeImc: classeImc,
     indicateurs: indicateurs, lectureEstExces: lectureEstExces, mesuresDuTexte: mesuresDuTexte,
     dayEnergy: dayEnergy, countsForBalance: countsForBalance,
-    totals: totals, shares: shares, dayStatus: dayStatus, statusText: statusText, weekReport: weekReport, estJeune: estJeune, mealName: mealName,
+    totals: totals, shares: shares, dayStatus: dayStatus, statusText: statusText, weekReport: weekReport, estJeune: estJeune, mealName: mealName, repasCompte: repasCompte,
     findDuplicates: findDuplicates, sortEntries: sortEntries, splitFoodQty: splitFoodQty, listRef: listRef, energySplit: energySplit,
     itemFromEntry: itemFromEntry, mealItems: mealItems, itemsTotal: itemsTotal, makeFavorite: makeFavorite, applyChoices: applyChoices, instantiate: instantiate,
     activeFavorites: activeFavorites, favoriteByName: favoriteByName, copySuggestions: copySuggestions,
@@ -2876,7 +2904,7 @@ button { cursor: pointer; }
 
   // -------------------------------------------------------- actions de base
   function dayInfo(date) {
-    var doc = S.days.get(date), tot = C.totals(doc ? doc.entries : []);
+    var doc = S.days.get(date), tot = C.totals(doc ? doc.entries : [], C.estJeune(doc));
     var kg = C.weightAt(S.wIdx, S.meta.profile, date);
     return { date: date, doc: doc, tot: tot, kg: kg, en: C.dayEnergy(doc, tot, S.meta.profile, kg, date), st: C.dayStatus(tot, date, S.today, C.estJeune(doc)) };
   }
@@ -2997,6 +3025,13 @@ button { cursor: pointer; }
     if (cmd && cmd.steps != null) {
       await setSteps(cmd.date, cmd.steps, 'total');
       pushCard({ type: 'activite', date: cmd.date, lines: ['Pas enregistrés : ' + C.fmtInt(cmd.steps)] });
+      S.date = cmd.date; render(); return;
+    }
+    if (cmd && cmd.jeune != null) {
+      var change = cmd.jeune !== C.estJeune(S.days.get(cmd.date));
+      if (change) await marquerJeune(cmd.date, cmd.jeune);
+      pushCard({ type: change && cmd.jeune ? 'activite' : 'info', lines: ['Jour de jeûne marqué : ' + C.frDate(cmd.date, 'moyen')],
+        text: phrase((!change ? (cmd.jeune ? 'Déjà marqué comme jour de jeûne : ' : 'Pas marqué comme jour de jeûne : ') : "N'est plus marqué comme jour de jeûne : ") + C.frDate(cmd.date, 'moyen')) });
       S.date = cmd.date; render(); return;
     }
     if (cmd && cmd.erreur) { pushCard({ type: 'erreur', text: cmd.erreur }); render(); return; }
@@ -3323,8 +3358,27 @@ button { cursor: pointer; }
     if (!e) { e = h('p', { class: 'erreur-form', role: 'alert' }); box.appendChild(e); }
     e.textContent = typo(text);
   }
-  function selectRepas(id, value) {
-    return h('select', { id: id }, C.MEALS.map(function (m) { return h('option', { value: m.key, selected: m.key === value }, m.label); }));
+  // Repas proposés : shour, iftar et collation un jour de jeûne, les cinq repas sinon. « selonJour » refait la liste quand la
+  // date change : le repas choisi reste choisi ; tant que rien n'a été touché, le repas par défaut du nouveau jour le remplace.
+  function selectRepas(id, value, jeune) {
+    var voulu = value, touche = false, sel = h('select', { id: id });
+    sel.addEventListener('change', function () { voulu = sel.value; touche = true; });
+    sel.selonJour = function (j, defaut) {
+      if (!touche && defaut) voulu = defaut;
+      var v = j && (voulu === 'dejeuner' || voulu === 'gouter') ? 'diner' : voulu;
+      clear(sel);
+      C.MEALS.forEach(function (m) {
+        if (j && (m.key === 'dejeuner' || m.key === 'gouter')) return;
+        sel.appendChild(h('option', { value: m.key, selected: m.key === v }, C.mealName(m.key, j)));
+      });
+    };
+    sel.selonJour(!!jeune);
+    return sel;
+  }
+  // Repas par défaut d'une date : selon l'heure ; pour un jour de jeûne déjà passé, l'iftar tant qu'il manque.
+  function repasParDefaut(date) {
+    var now = C.nowTunis(), info = dayInfo(date);
+    return info.st.jeune && date < now.date && !info.tot.meals.diner ? 'diner' : C.inferMeal(now.time, info.st.jeune);
   }
   function dialogueTexte(name, text) {
     var ta = h('textarea', { id: 'texte-export', class: 'texte-export', readonly: true, rows: '8' });
@@ -3478,7 +3532,7 @@ button { cursor: pointer; }
       ? 'Quantité ' + (e.qdec ? 'déclarée' : 'estimée') + ' : ' + C.texteQuantite(pl) + ' (' + C.POIDS_PORTION[pl.poids] + ', ' + C.fmt1(pl.g) + " g l'unité)"
       : 'Quantité ' + (e.qdec ? 'déclarée' : 'estimée' + (e.qtyText ? ' à partir de « ' + e.qtyText + ' »' : ''));
     var hv = function (v) { return v === '' || v == null ? 'vide' : /^-?\d+(\.\d+)?$/.test(String(v)) ? C.fmt1(Number(v)) : String(v); };
-    var repas = selectRepas('l-repas', e.meal);
+    var jeune = C.estJeune(doc), repasAvant = C.repasCompte(doc.entries, jeune)(e), repas = selectRepas('l-repas', repasAvant, jeune);
     var heure = h('input', { id: 'l-heure', type: 'time', value: e.time || '' });
     var corps = h('div', null,
       h('p', { class: 'dl-meta', text: C.frDate(date, 'long') + (annulee ? ' (ligne annulée)' : '') }),
@@ -3519,7 +3573,7 @@ button { cursor: pointer; }
           if (r.portion) { if (!C.memePortion(pl, r.portion)) ch.portion = r.portion; }
           else if (pl || r.grams !== e.grams) { ch.grams = r.grams; ch.portion = null; }
           if (ch.portion !== undefined && aliment) retenirUnite(aliment.id, ch.portion);
-          if (repas.value !== e.meal) ch.meal = repas.value;
+          if (repas.value !== repasAvant) ch.meal = repas.value;
           if ((heure.value || null) !== e.time && (heure.value === '' || C.isTime(heure.value))) ch.time = heure.value || null;
           if (Object.keys(ch).length) { await correct(date, id, ch); toast('Correction enregistrée, totaux recalculés.'); render(); }
         }
@@ -3535,8 +3589,9 @@ button { cursor: pointer; }
     var liste = h('div', { class: 'resultats', role: 'listbox', 'aria-label': 'Aliments trouvés' });
     var selection = h('p', { class: 'selection', hidden: true });
     var zq = zoneQuantite({ prefix: 'm', grammes: o.grammes }), q = zq.q;
-    var repas = selectRepas('m-repas', C.inferMeal(now.time, C.estJeune(S.days.get(S.date))));
+    var repas = selectRepas('m-repas', repasParDefaut(S.date), C.estJeune(S.days.get(S.date)));
     var date = h('input', { id: 'm-date', type: 'date', value: S.date, max: now.date });
+    date.addEventListener('change', function () { if (C.isDate(date.value)) repas.selonJour(C.estJeune(S.days.get(date.value)), repasParDefaut(date.value)); });
     var heure = h('input', { id: 'm-heure', type: 'time', value: S.date === now.date ? now.time : '' });
     var nom = h('input', { id: 'm-nom', type: 'text', maxlength: '80', value: o.recherche || '' });
     var num = function (id) { return h('input', { id: id, type: 'number', inputmode: 'decimal', min: '0', step: '0.1' }); };
@@ -3790,16 +3845,18 @@ button { cursor: pointer; }
       meta = 'Repas favori, rangé avec le ' + C.MEAL_LABEL[o.fav.meal].toLowerCase() + '.';
     } else {
       var src = S.days.get(o.from), quoi = C.MEAL_LABEL[o.meal].toLowerCase() + ' du ' + C.frDate(o.from, 'moyen');
-      items = C.rafraichirItems(C.mealItems(src ? src.entries : [], o.meal), S.meta.mesAliments); mealDef = o.meal;
+      items = C.rafraichirItems(C.mealItems(src ? src.entries : [], o.meal, C.estJeune(src)), S.meta.mesAliments); mealDef = o.meal;
       titre = 'Reprendre le ' + quoi; orig = 'Copie du ' + quoi; meta = C.MEAL_LABEL[o.meal] + ' du ' + C.frDate(o.from, 'long') + '.';
     }
     if (!items.length) { toast('Ce repas ne contient aucune ligne active.'); return; }
     var cible = C.isDate(o.date) && o.date <= now.date ? o.date : now.date;
     var date = h('input', { id: 'r-date', type: 'date', value: cible, max: now.date });
-    var repas = selectRepas('r-repas', mealDef);
+    // Un favori est rangé avec le repas d'un jour ordinaire : un jour de jeûne, c'est l'heure qui dit shour ou iftar.
+    var repasDu = function (d) { return o.fav && C.estJeune(S.days.get(d)) ? repasParDefaut(d) : mealDef; };
+    var repas = selectRepas('r-repas', repasDu(cible), C.estJeune(S.days.get(cible)));
     var heure = h('input', { id: 'r-heure', type: 'time' });
     var portions = lignesPortions(items, 'r', function () { confirmeDoublon = false; });
-    date.addEventListener('change', function () { confirmeDoublon = false; });
+    date.addEventListener('change', function () { confirmeDoublon = false; if (C.isDate(date.value)) repas.selonJour(C.estJeune(S.days.get(date.value)), repasDu(date.value)); });
     repas.addEventListener('change', function () { confirmeDoublon = false; });
     var corps = h('div', null,
       h('p', { class: 'dl-meta', text: meta }),
@@ -3977,10 +4034,11 @@ button { cursor: pointer; }
         (oui ? '✓ ' : '') + (date === S.today ? "Je jeûne aujourd'hui" : 'Jour de jeûne')),
       oui ? h('span', { class: 'note', text: 'Shour = petit-déjeuner, iftar = dîner, sans déjeuner.' }) : null);
   }
+  function marquerJeune(date, oui) { return changeDay(date, function (doc) { doc.jeune = oui; doc.jeuneAt = new Date().toISOString(); }); }
   async function basculerJeune(date) {
     var oui = !C.estJeune(S.days.get(date));
     try {
-      await changeDay(date, function (doc) { doc.jeune = oui; doc.jeuneAt = new Date().toISOString(); });
+      await marquerJeune(date, oui);
       toast(oui ? "Jour de jeûne : le shour compte comme petit-déjeuner, l'iftar comme dîner." : "Ce jour n'est plus marqué comme jour de jeûne.");
     } catch (e) {
       toast("L'enregistrement a échoué : " + (e && e.message ? e.message : 'erreur inconnue') + '.');
@@ -3988,9 +4046,9 @@ button { cursor: pointer; }
     render();
   }
   function blocRepas(date, doc, tot, lecture) {
-    var entries = C.sortEntries((doc && doc.entries) || []), out = [], jeune = C.estJeune(doc);
+    var entries = C.sortEntries((doc && doc.entries) || []), out = [], jeune = C.estJeune(doc), repas = C.repasCompte(entries, jeune);
     C.MEALS.forEach(function (m) {
-      var list = entries.filter(function (e) { return e.meal === m.key; }), lib = C.mealName(m.key, jeune);
+      var list = entries.filter(function (e) { return repas(e) === m.key; }), lib = C.mealName(m.key, jeune);
       if (!list.length) {
         // Jour de jeûne : un shour absent se voit, qu'il soit oublié ou qu'il n'y en ait pas eu.
         if (jeune && m.key === 'petit-dejeuner' && entries.some(C.isActive)) out.push(h('div', { class: 'repas sans' }, h('div', { class: 'repas-tete' }, h('h3', { text: lib }), h('span', { class: 'repas-heure' }), h('span', { class: 'repas-kcal', text: 'aucun' }))));
@@ -4061,9 +4119,9 @@ button { cursor: pointer; }
       c.made.forEach(function (m) { if (dates.indexOf(m.date) < 0) dates.push(m.date); if (m.entry.note) notes.push(m.entry.food + ' : ' + m.entry.note); });
       return h('div', { class: 'carte carte-ok' }, h('p', { class: 'carte-titre', text: 'Enregistré' }),
         dates.map(function (d) {
-          var info = dayInfo(d), list = c.made.filter(function (m) { return m.date === d; });
+          var info = dayInfo(d), list = c.made.filter(function (m) { return m.date === d; }), repas = C.repasCompte(info.doc && info.doc.entries, info.st.jeune), rk = repas(list[0].entry);
           return h('div', { class: 'recu' },
-            h('p', { class: 'recu-date', text: C.mealName(list[0].entry.meal, info.st.jeune) + (list.some(function (m) { return m.entry.meal !== list[0].entry.meal; }) ? ' et autres repas' : '') + ', ' + C.frDate(d, 'moyen') }),
+            h('p', { class: 'recu-date', text: C.mealName(rk, info.st.jeune) + (list.some(function (m) { return repas(m.entry) !== rk; }) ? ' et autres repas' : '') + ', ' + C.frDate(d, 'moyen') }),
             list.map(function (m) {
               var e = m.entry;
               return h('div', { class: 'recu-ligne' },
@@ -4243,7 +4301,7 @@ button { cursor: pointer; }
   function vueBilan() {
     var info = dayInfo(S.date), tot = info.tot, en = info.en, st = info.st, out = [];
     if (!tot.n && en.steps == null && !en.nActs) {
-      return [section('Bilan du jour', h('p', { class: 'vide', text: 'Rien de saisi pour le ' + C.frDate(S.date, 'long') + '. Le bilan apparaîtra dès le premier repas enregistré.' })), sectionCorpulence(S.date)];
+      return [section('Bilan du jour', h('p', { class: 'vide', text: (st.jeune ? 'Jour de jeûne, aucun repas saisi pour le ' : 'Rien de saisi pour le ') + C.frDate(S.date, 'long') + '. Le bilan apparaîtra dès le premier repas enregistré.' })), sectionCorpulence(S.date)];
     }
     out.push(section('Apports du ' + C.frDate(S.date, 'moyen'), [
       h('p', { class: 'grand', id: 'bilan-total' }, h('span', { class: 'grand-val', text: C.fmtInt(tot.kcal) }), ' kcal sur ' + tot.n + ' aliment' + (tot.n > 1 ? 's' : '') + ' et ' + tot.mealCount + ' repas'),
@@ -4523,7 +4581,8 @@ button { cursor: pointer; }
   function vueSemaine() {
     var rep = C.weekReport(S.days, S.week, S.today, S.meta.profile, S.wIdx), out = [], eg = rep.energy;
     if (!rep.withData && !eg.stepsDays) {
-      return [section('Rapport de la semaine', h('p', { class: 'vide', text: 'Aucune saisie pour la semaine ' + C.frWeek(S.week) + '.' }))];
+      return [section('Rapport de la semaine', [h('p', { class: 'vide', text: (rep.jeune.n ? 'Aucun repas saisi' : 'Aucune saisie') + ' pour la semaine ' + C.frWeek(S.week) + '.' }),
+        rep.jeune.n ? h('ul', { class: 'puces' }, lignesJeune(rep).map(function (t) { return h('li', { text: t }); })) : null])];
     }
     var tuiles = [];
     if (rep.withData) {
